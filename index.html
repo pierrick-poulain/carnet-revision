@@ -557,6 +557,16 @@ async function appelGemini(ia, prompt, json, imgs, tier, signal, repli, essai, m
     body: JSON.stringify({contents:[{role:"user", parts}], generationConfig:{temperature:0.4, maxOutputTokens: tier==="quick" ? 2048 : 32768, ...(json ? {responseMimeType:"application/json"} : {})}})});
   if (!r.ok){
     const err = await r.json().catch(()=>({})); const msg = str(err.error && err.error.message);
+    const obsolete = !modeleForce && (r.status===404 || /no longer available|not found|not supported|deprecated|retired/i.test(msg));
+    if (obsolete){
+      const suggeres = (msg.match(/models\/gemini-[\w.-]+/g) || []).map(x=>x.replace("models/","").replace(/[.,]+$/,"")).filter(m=>m!==modele);
+      const suivant = [...suggeres, ...arr(ia.secours), "gemini-flash-latest"].find(m=>m && m!==modele);
+      if (suivant){
+        const res = await appelGemini({...ia, modele: suivant, secours: arr(ia.secours).filter(m=>m!==suivant)}, prompt, json, imgs, tier, signal, true, 0, suivant);
+        const cur = IA.get(); if (cur && cur.cle===ia.cle && cur.modele===modele){ cur.modele = suivant; cur.secours = arr(cur.secours).filter(m=>m!==suivant && m!==modele); IA.set(cur); }
+        return res;
+      }
+    }
     const surcharge = r.status===503 || r.status===500 || /high demand|overloaded|unavailable/i.test(msg);
     if (surcharge){
       if (essai < 2){ await sleep(2500 * (essai + 1)); if (signal && signal.aborted) throw new DOMException("arrêt", "AbortError"); return appelGemini(ia, prompt, json, imgs, tier, signal, repli, essai + 1, modeleForce); }
@@ -600,7 +610,7 @@ async function verifierGemini(cle, etape){
     return trouves;
   }
   catch(e){ if (e && (e.code==="cle_invalide" || e.code==="rate_limited")) throw e; }
-  const candidats = [...new Set(["gemini-2.5-flash", trouves.modele, "gemini-2.0-flash", "gemini-flash-latest"].filter(Boolean))];
+  const candidats = [...new Set([trouves.modele, "gemini-flash-latest", "gemini-2.5-flash"].filter(Boolean))];
   let derniere = null;
   for (const m of candidats){
     etape(`Test du modèle ${m}…`);
@@ -623,7 +633,7 @@ async function modelesGemini(cle, signal){
   const noms = arr(d.models).filter(m=>arr(m.supportedGenerationMethods).includes("generateContent")).map(m=>str(m.name).replace(/^models\//,""));
   const famille = type => noms.filter(n=>new RegExp(`^gemini-\\d+(\\.\\d+)?-${type}$`).test(n)).sort((a,b)=>parseFloat(b.split("-")[1]) - parseFloat(a.split("-")[1]));
   const flash = famille("flash"), lite = famille("flash-lite");
-  const modele = noms.includes("gemini-2.5-flash") ? "gemini-2.5-flash" : (flash[0] || "gemini-2.5-flash");
+  const modele = flash[0] || "gemini-flash-latest";
   const secours = [...new Set([...flash, ...lite, "gemini-flash-latest"].filter(m=>m!==modele && (noms.includes(m) || m==="gemini-flash-latest")))].slice(0, 4);
   return {modele, modelePro: famille("pro")[0] || null, secours};
 }
