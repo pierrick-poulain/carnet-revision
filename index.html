@@ -551,7 +551,7 @@ async function appelGemini(ia, prompt, json, imgs, tier, signal, repli){
   const parts = [...imgs.map(i=>({inline_data:{mime_type:i.type, data:i.data}})), {text: prompt}];
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele)}:generateContent`, {
     method:"POST", signal, headers:{"Content-Type":"application/json", "x-goog-api-key": ia.cle},
-    body: JSON.stringify({contents:[{role:"user", parts}], generationConfig:{temperature:0.4, maxOutputTokens:32768, ...(json ? {responseMimeType:"application/json"} : {})}})});
+    body: JSON.stringify({contents:[{role:"user", parts}], generationConfig:{temperature:0.4, maxOutputTokens: tier==="quick" ? 2048 : 32768, ...(json ? {responseMimeType:"application/json"} : {})}})});
   if (!r.ok){
     const err = await r.json().catch(()=>({})); const msg = str(err.error && err.error.message);
     if (modele!==ia.modele && [403,404,429].includes(r.status)) return appelGemini(ia, prompt, json, imgs, tier, signal, true);
@@ -580,9 +580,30 @@ async function appelAnthropic(ia, prompt, json, imgs, tier, signal){
   const d = await r.json();
   return arr(d.content).filter(b=>b.type==="text").map(b=>b.text).join("");
 }
-async function modelesGemini(cle){
-  const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {headers:{"x-goog-api-key": cle}});
-  if (!r.ok) throw {code: r.status===429 ? "rate_limited" : "cle_invalide"};
+async function verifierGemini(cle, etape){
+  const avecDelai = (ms, f) => { const ctl = new AbortController(); const t = setTimeout(()=>ctl.abort(), ms); return f(ctl.signal).finally(()=>clearTimeout(t)); };
+  etape("Recherche des modèles Gemini disponibles…");
+  let trouves = {modele:null, modelePro:null};
+  try { trouves = await avecDelai(15000, sig => modelesGemini(cle, sig)); }
+  catch(e){ if (e && (e.code==="cle_invalide" || e.code==="rate_limited")) throw e; }
+  const candidats = [...new Set(["gemini-2.5-flash", trouves.modele, "gemini-2.0-flash", "gemini-flash-latest"].filter(Boolean))];
+  let derniere = null;
+  for (const m of candidats){
+    etape(`Test du modèle ${m}…`);
+    try {
+      await avecDelai(25000, sig => appelGemini({cle, modele:m}, "Réponds seulement : OK", false, [], "quick", sig, true));
+      return {modele: m, modelePro: trouves.modelePro};
+    } catch(e){
+      if (e && e.name==="AbortError") derniere = {code:"upstream_error", message:`le modèle ${m} n'a pas répondu en 25 secondes`};
+      else if (e && e.code==="cle_invalide") throw e;
+      else derniere = e;
+    }
+  }
+  throw derniere || {code:"upstream_error", message:"aucun modèle Gemini n'a répondu"};
+}
+async function modelesGemini(cle, signal){
+  const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {headers:{"x-goog-api-key": cle}, signal});
+  if (!r.ok){ const err = await r.json().catch(()=>({})); const msg = str(err.error && err.error.message); throw {code: r.status===429 ? "rate_limited" : /api key/i.test(msg) || r.status===401 || r.status===403 ? "cle_invalide" : "upstream_error", message: msg}; }
   const d = await r.json();
   const noms = arr(d.models).filter(m=>arr(m.supportedGenerationMethods).includes("generateContent")).map(m=>str(m.name).replace(/^models\//,""));
   const choisir = type => noms.filter(n=>new RegExp(`^gemini-\\d+(\\.\\d+)?-${type}$`).test(n)).sort((a,b)=>parseFloat(b.split("-")[1]) - parseFloat(a.split("-")[1]))[0];
@@ -632,6 +653,7 @@ function porteIA(){
   let choix = "gemini";
   const champ = h("input",{type:"password",id:"cle-ia",autocomplete:"off",placeholder:"Colle ta clé ici",style:"width:100%"});
   const msg = h("p",{class:"erreur",hidden:true});
+  const statut = h("p",{class:"etiq",hidden:true,"aria-live":"polite"});
   const aide = h("div");
   const majAide = ()=>{
     aide.replaceChildren(choix==="gemini" ? h("ol",{style:"margin:0;padding-left:20px;color:var(--doux);font-size:14px;display:flex;flex-direction:column;gap:4px"},
@@ -653,14 +675,22 @@ function porteIA(){
     h("form",{style:"display:flex;flex-direction:column;gap:10px",onsubmit:async e=>{
       e.preventDefault(); const cle = champ.value.trim(); if (!cle){ return; }
       go.disabled = true; msg.hidden = true; go.textContent = "Vérification…";
+      const etape = t => { statut.textContent = t; statut.hidden = false; };
       try {
         let ia = {fournisseur: choix, cle};
-        if (choix==="gemini") Object.assign(ia, await modelesGemini(cle));
+        if (choix==="gemini") Object.assign(ia, await verifierGemini(cle, etape));
         IA.set(ia);
-        await appelIA("Réponds seulement : OK", {json:false, tier:"quick"});
+        if (choix!=="gemini"){ etape("Test de la clé Claude API…"); await appelIA("Réponds seulement : OK", {json:false, tier:"quick"}); }
+        statut.hidden = true;
         porteKit();
-      } catch(err){ IA.del(); msg.textContent = msgErreur(err && err.code ? err : {code:"cle_invalide"}); msg.hidden = false; go.disabled = false; go.textContent = "Connecter mon IA"; }
-    }}, champ, msg, h("div",{class:"rangee"}, go,
+      } catch(err){
+        IA.del(); statut.hidden = true;
+        W.actif = true;
+        const e2 = err && err.code ? err : {code:"cle_invalide"};
+        msg.textContent = msgErreur(e2) + (e2.message && !msgErreur(e2).includes(e2.message) ? ` (détail : ${str(e2.message).slice(0,200)})` : "");
+        msg.hidden = false; go.disabled = false; go.textContent = "Connecter mon IA";
+      }
+    }}, champ, statut, msg, h("div",{class:"rangee"}, go,
       h("button",{type:"button",class:"btn rouge",onclick:()=>ecranRefusWeb("Tu as choisi de ne pas connecter d'IA.")},"Refuser"))),
     h("p",{class:"etiq"},"Avec la clé gratuite Gemini, Google peut utiliser tes demandes pour améliorer ses services : n'y mets pas d'informations personnelles. Abonné Claude Pro ou Max ? ", h("a",{href:LIEN_CLAUDE_AI,target:"_blank",rel:"noopener"},"Utilise le carnet sur claude.ai"), ", c'est inclus dans ton abonnement.")
   ]);
