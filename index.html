@@ -230,7 +230,8 @@ a.tuile:hover{border-color:var(--accent)}
 .chip::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--surface-2);flex:0 0 auto}
 .chip.faite::before{background:var(--vert)}
 .chip:hover{border-color:var(--accent);color:var(--texte)}
-.chip.actif{background:var(--accent-doux);border-color:var(--accent);color:var(--accent);font-weight:600}
+.chip[aria-pressed="true"]::before{background:var(--accent)}
+.chip[aria-pressed="true"],.chip.actif{background:var(--accent-doux);border-color:var(--accent);color:var(--accent);font-weight:600}
 /* Lecteur vidéo */
 .video{position:relative;aspect-ratio:16/9;width:100%;container-type:inline-size;background:var(--surface);border:1px solid var(--ligne);border-radius:16px;overflow:hidden;box-shadow:var(--ombre);
   background-image:radial-gradient(circle at 100% 0%,color-mix(in srgb,var(--vc) 14%,transparent),transparent 45%),radial-gradient(circle at 0% 100%,color-mix(in srgb,var(--vc) 8%,transparent),transparent 40%)}
@@ -405,6 +406,7 @@ function crayon(){ return h("span",{"aria-hidden":"true"}); }
 function msgErreur(e){
   const c = e && e.code;
   if (W.actif){
+    if (c==="surcharge") return `Les serveurs de ${nomIA()} sont saturés en ce moment (ce n'est pas ta clé). Réessaie dans une à deux minutes.`;
     if (c==="cle_invalide") return `Ta clé ${nomIA()} est refusée ou désactivée. Change-la depuis « Mon IA » en haut de la page.`;
     if (c==="credit") return "Ton compte Claude API n'a plus de crédit. Recharge-le sur console.anthropic.com ou passe sur Gemini.";
     if (c==="rate_limited") return `Ta clé ${nomIA()} a atteint sa limite (la formule gratuite de Gemini n'autorise que quelques demandes par minute). Attends une minute puis réessaie.`;
@@ -546,15 +548,23 @@ async function appelIA(prompt, {json, images, tier, signal}){
   const v = lireJSON(texte); if (v===undefined) throw {code:"invalid_json", text:texte};
   return v;
 }
-async function appelGemini(ia, prompt, json, imgs, tier, signal, repli){
-  const modele = tier==="complex" && ia.modelePro && !repli ? ia.modelePro : ia.modele;
+async function appelGemini(ia, prompt, json, imgs, tier, signal, repli, essai, modeleForce){
+  essai = essai || 0;
+  const modele = modeleForce || (tier==="complex" && ia.modelePro && !repli ? ia.modelePro : ia.modele);
   const parts = [...imgs.map(i=>({inline_data:{mime_type:i.type, data:i.data}})), {text: prompt}];
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele)}:generateContent`, {
     method:"POST", signal, headers:{"Content-Type":"application/json", "x-goog-api-key": ia.cle},
     body: JSON.stringify({contents:[{role:"user", parts}], generationConfig:{temperature:0.4, maxOutputTokens: tier==="quick" ? 2048 : 32768, ...(json ? {responseMimeType:"application/json"} : {})}})});
   if (!r.ok){
     const err = await r.json().catch(()=>({})); const msg = str(err.error && err.error.message);
-    if (modele!==ia.modele && [403,404,429].includes(r.status)) return appelGemini(ia, prompt, json, imgs, tier, signal, true);
+    const surcharge = r.status===503 || r.status===500 || /high demand|overloaded|unavailable/i.test(msg);
+    if (surcharge){
+      if (essai < 2){ await sleep(2500 * (essai + 1)); if (signal && signal.aborted) throw new DOMException("arrêt", "AbortError"); return appelGemini(ia, prompt, json, imgs, tier, signal, repli, essai + 1, modeleForce); }
+      const secours = arr(ia.secours).filter(m=>m!==modele);
+      if (secours.length && !modeleForce) return appelGemini({...ia, secours: secours.slice(1)}, prompt, json, imgs, tier, signal, true, 0, secours[0]);
+      throw {code:"surcharge"};
+    }
+    if (modele!==ia.modele && !modeleForce && [403,404,429].includes(r.status)) return appelGemini(ia, prompt, json, imgs, tier, signal, true);
     if (r.status===429) throw {code:"rate_limited"};
     if (r.status===401 || r.status===403 || /api key/i.test(msg)) throw {code:"cle_invalide"};
     throw {code:"upstream_error", message: msg};
@@ -582,9 +592,13 @@ async function appelAnthropic(ia, prompt, json, imgs, tier, signal){
 }
 async function verifierGemini(cle, etape){
   const avecDelai = (ms, f) => { const ctl = new AbortController(); const t = setTimeout(()=>ctl.abort(), ms); return f(ctl.signal).finally(()=>clearTimeout(t)); };
-  etape("Recherche des modèles Gemini disponibles…");
+  etape("Vérification de ta clé auprès de Google…");
   let trouves = {modele:null, modelePro:null};
-  try { trouves = await avecDelai(15000, sig => modelesGemini(cle, sig)); }
+  try {
+    trouves = await avecDelai(15000, sig => modelesGemini(cle, sig));
+    // La liste des modèles n'est accessible qu'avec une clé valide : inutile d'attendre une réponse du modèle.
+    return trouves;
+  }
   catch(e){ if (e && (e.code==="cle_invalide" || e.code==="rate_limited")) throw e; }
   const candidats = [...new Set(["gemini-2.5-flash", trouves.modele, "gemini-2.0-flash", "gemini-flash-latest"].filter(Boolean))];
   let derniere = null;
@@ -596,6 +610,7 @@ async function verifierGemini(cle, etape){
     } catch(e){
       if (e && e.name==="AbortError") derniere = {code:"upstream_error", message:`le modèle ${m} n'a pas répondu en 25 secondes`};
       else if (e && e.code==="cle_invalide") throw e;
+      else if (e && e.code==="surcharge") return {modele: m, modelePro: trouves.modelePro, secours: candidats.filter(x=>x!==m)};
       else derniere = e;
     }
   }
@@ -606,8 +621,11 @@ async function modelesGemini(cle, signal){
   if (!r.ok){ const err = await r.json().catch(()=>({})); const msg = str(err.error && err.error.message); throw {code: r.status===429 ? "rate_limited" : /api key/i.test(msg) || r.status===401 || r.status===403 ? "cle_invalide" : "upstream_error", message: msg}; }
   const d = await r.json();
   const noms = arr(d.models).filter(m=>arr(m.supportedGenerationMethods).includes("generateContent")).map(m=>str(m.name).replace(/^models\//,""));
-  const choisir = type => noms.filter(n=>new RegExp(`^gemini-\\d+(\\.\\d+)?-${type}$`).test(n)).sort((a,b)=>parseFloat(b.split("-")[1]) - parseFloat(a.split("-")[1]))[0];
-  return {modele: choisir("flash") || "gemini-2.5-flash", modelePro: choisir("pro") || null};
+  const famille = type => noms.filter(n=>new RegExp(`^gemini-\\d+(\\.\\d+)?-${type}$`).test(n)).sort((a,b)=>parseFloat(b.split("-")[1]) - parseFloat(a.split("-")[1]));
+  const flash = famille("flash"), lite = famille("flash-lite");
+  const modele = noms.includes("gemini-2.5-flash") ? "gemini-2.5-flash" : (flash[0] || "gemini-2.5-flash");
+  const secours = [...new Set([...flash, ...lite, "gemini-flash-latest"].filter(m=>m!==modele && (noms.includes(m) || m==="gemini-flash-latest")))].slice(0, 4);
+  return {modele, modelePro: famille("pro")[0] || null, secours};
 }
 async function demarrerWeb(){
   W.actif = true;
