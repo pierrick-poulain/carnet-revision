@@ -406,7 +406,7 @@ function crayon(){ return h("span",{"aria-hidden":"true"}); }
 function msgErreur(e){
   const c = e && e.code;
   if (W.actif){
-    if (c==="surcharge") return `Les serveurs de ${nomIA()} sont saturés en ce moment (ce n'est pas ta clé). Réessaie dans une à deux minutes.`;
+    if (c==="surcharge") return `Tous les modèles ${nomIA()} accessibles avec ta clé gratuite sont saturés en ce moment (ce n'est pas ta clé). Réessaie dans quelques minutes. Si ça dure, l'offre payante de Google (prioritaire) ou le carnet sur claude.ai évitent ce problème.`;
     if (c==="cle_invalide") return `Ta clé ${nomIA()} est refusée ou désactivée. Change-la depuis « Mon IA » en haut de la page.`;
     if (c==="credit") return "Ton compte Claude API n'a plus de crédit. Recharge-le sur console.anthropic.com ou passe sur Gemini.";
     if (c==="rate_limited") return `Ta clé ${nomIA()} a atteint sa limite (la formule gratuite de Gemini n'autorise que quelques demandes par minute). Attends une minute puis réessaie.`;
@@ -484,19 +484,23 @@ async function demander(prompt, {tier="default", regen=false, images=null, json=
   if (images) opts.images = images;
   try {
     return json ? await S.sample.json(prompt, opts) : (await S.sample(prompt, opts)).text;
+  } catch(e){
+    if (json && e && e.code==="invalid_json" && e.text){ const v = reparerJSON(e.text); if (v !== undefined) return v; }
+    throw e;
   } finally { if (S.ctl===ctl) S.ctl = null; }
 }
 function occupe(label){
+  const lab = h("span",null,label); S.occupeLabel = lab;
   return h("div",{class:"occupe",role:"status"},
     s("svg",{viewBox:"0 0 24 24","aria-hidden":"true"}, s("path",{d:"M12 3 A9 9 0 1 1 3 12",fill:"none","stroke-width":"2.6","stroke-linecap":"round"})),
-    h("span",null,label),
+    lab,
     h("button",{class:"btn discret",onclick:()=>{ if (S.ctl) S.ctl.abort(); }},"Arrêter"));
 }
 
 /* ============ Mode web (hors claude.ai) : IA au choix, données chiffrées par mot de passe ============ */
 const W = { actif:false, cle:null, donnees:null, version:"", cacheUrl:{} };
 const LIEN_CLAUDE_AI = "https://claude.ai/artifact/WW38c3fGYeFh8GQ5ZTr5D5";
-const MODELES_CLAUDE_API = {quick:"claude-haiku-5-5", default:"claude-sonnet-5-5", complex:"claude-opus-5-5"};
+const MODELES_CLAUDE_API = {quick:"claude-opus-5-5", default:"claude-opus-5-5", complex:"claude-opus-5-5"};
 const IA = { get(){ return LS.get("ia", null); }, set(v){ LS.set("ia", v); }, del(){ LS.del("ia"); } };
 function nomIA(){ const ia = IA.get(); return ia && ia.fournisseur==="claude" ? "Claude" : "Gemini"; }
 function versB64(buf){ const o = new Uint8Array(buf); let s = ""; for (let i=0;i<o.length;i+=0x8000) s += String.fromCharCode.apply(null, o.subarray(i,i+0x8000)); return btoa(s); }
@@ -536,7 +540,7 @@ function lireJSON(t){
   const f = t.match(/```(?:json)?\s*([\s\S]*?)```/); if (f){ try { return JSON.parse(f[1]); } catch(e){} }
   const a = t.search(/[\[{]/), b = Math.max(t.lastIndexOf("}"), t.lastIndexOf("]"));
   if (a>=0 && b>a){ try { return JSON.parse(t.slice(a, b+1)); } catch(e){} }
-  return undefined;
+  return reparerJSON(t);
 }
 async function appelIA(prompt, {json, images, tier, signal}){
   const ia = IA.get(); if (!ia || !ia.cle) throw {code:"cle_invalide"};
@@ -548,57 +552,110 @@ async function appelIA(prompt, {json, images, tier, signal}){
   const v = lireJSON(texte); if (v===undefined) throw {code:"invalid_json", text:texte};
   return v;
 }
-async function appelGemini(ia, prompt, json, imgs, tier, signal, repli, essai, modeleForce){
-  essai = essai || 0;
-  const modele = modeleForce || (tier==="complex" && ia.modelePro && !repli ? ia.modelePro : ia.modele);
-  const parts = [...imgs.map(i=>({inline_data:{mime_type:i.type, data:i.data}})), {text: prompt}];
+function infoIA(t){ if (S.occupeLabel && document.body.contains(S.occupeLabel)) S.occupeLabel.textContent = t; }
+async function requeteGemini(cle, modele, parts, json, tier, signal){
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele)}:generateContent`, {
-    method:"POST", signal, headers:{"Content-Type":"application/json", "x-goog-api-key": ia.cle},
-    body: JSON.stringify({contents:[{role:"user", parts}], generationConfig:{temperature:0.4, maxOutputTokens: tier==="quick" ? 2048 : 32768, ...(json ? {responseMimeType:"application/json"} : {})}})});
-  if (!r.ok){
-    const err = await r.json().catch(()=>({})); const msg = str(err.error && err.error.message);
-    const obsolete = !modeleForce && (r.status===404 || /no longer available|not found|not supported|deprecated|retired/i.test(msg));
-    if (obsolete){
-      const suggeres = (msg.match(/models\/gemini-[\w.-]+/g) || []).map(x=>x.replace("models/","").replace(/[.,]+$/,"")).filter(m=>m!==modele);
-      const suivant = [...suggeres, ...arr(ia.secours), "gemini-flash-latest"].find(m=>m && m!==modele);
-      if (suivant){
-        const res = await appelGemini({...ia, modele: suivant, secours: arr(ia.secours).filter(m=>m!==suivant)}, prompt, json, imgs, tier, signal, true, 0, suivant);
-        const cur = IA.get(); if (cur && cur.cle===ia.cle && cur.modele===modele){ cur.modele = suivant; cur.secours = arr(cur.secours).filter(m=>m!==suivant && m!==modele); IA.set(cur); }
-        return res;
-      }
-    }
-    const surcharge = r.status===503 || r.status===500 || /high demand|overloaded|unavailable/i.test(msg);
-    if (surcharge){
-      if (essai < 2){ await sleep(2500 * (essai + 1)); if (signal && signal.aborted) throw new DOMException("arrêt", "AbortError"); return appelGemini(ia, prompt, json, imgs, tier, signal, repli, essai + 1, modeleForce); }
-      const secours = arr(ia.secours).filter(m=>m!==modele);
-      if (secours.length && !modeleForce) return appelGemini({...ia, secours: secours.slice(1)}, prompt, json, imgs, tier, signal, true, 0, secours[0]);
-      throw {code:"surcharge"};
-    }
-    if (modele!==ia.modele && !modeleForce && [403,404,429].includes(r.status)) return appelGemini(ia, prompt, json, imgs, tier, signal, true);
-    if (r.status===429) throw {code:"rate_limited"};
-    if (r.status===401 || r.status===403 || /api key/i.test(msg)) throw {code:"cle_invalide"};
-    throw {code:"upstream_error", message: msg};
-  }
+    method:"POST", signal, headers:{"Content-Type":"application/json", "x-goog-api-key": cle},
+    body: JSON.stringify({contents:[{role:"user", parts}], generationConfig:{temperature:0.4, maxOutputTokens: tier==="quick" ? 2048 : 65536, ...(json ? {responseMimeType:"application/json"} : {})}})});
+  if (!r.ok){ const err = await r.json().catch(()=>({})); return {statut: r.status, msg: str(err.error && err.error.message)}; }
   const d = await r.json(); const cand = arr(d.candidates)[0];
   if (!cand) throw {code: d.promptFeedback && d.promptFeedback.blockReason ? "refused" : "empty_completion"};
   const t = arr(cand.content && cand.content.parts).map(p=>p.text || "").join("");
   if (!t) throw {code: cand.finishReason==="SAFETY" ? "refused" : "empty_completion"};
-  return t;
+  return {texte: t};
 }
+/* Essaie tour à tour tous les modèles Gemini accessibles avec la clé, jusqu'à ce qu'un réponde. */
+async function appelGemini(ia, prompt, json, imgs, tier, signal){
+  const parts = [...imgs.map(i=>({inline_data:{mime_type:i.type, data:i.data}})), {text: prompt}];
+  const vus = new Set(), file = [];
+  const ajouter = (l, devant) => { const neufs = l.filter(m=>m && !vus.has(m) && !file.includes(m)); if (devant) file.unshift(...neufs); else file.push(...neufs); };
+  ajouter([tier==="complex" && ia.modelePro ? ia.modelePro : null, ia.modele, ...arr(ia.secours), "gemini-flash-lite-latest", "gemini-flash-latest"]);
+  let relu = false, dernier = null, satures = 0, rang = 0;
+  while (file.length){
+    const m = file.shift(); vus.add(m); rang++;
+    for (let essai = 0; essai < 3; essai++){
+      if (signal && signal.aborted) throw new DOMException("arrêt", "AbortError");
+      const res = await requeteGemini(ia.cle, m, parts, json, tier, signal);
+      if (res.texte != null){
+        const cur = IA.get();
+        if (cur && cur.cle===ia.cle && m!==cur.modele && m!==cur.modelePro && tier!=="complex"){ cur.modele = m; IA.set(cur); }
+        return res.texte;
+      }
+      dernier = res; const {statut, msg} = res;
+      if (statut===401 || /api key/i.test(msg)) throw {code:"cle_invalide"};
+      if (statut===404 || /no longer available|not found|not supported|deprecated|retired/i.test(msg)){
+        ajouter((msg.match(/models\/gemini-[\w.-]+/g) || []).map(x=>x.replace("models/","").replace(/[.,]+$/,"")), true); break;
+      }
+      if (statut===503 || statut===500 || /high demand|overloaded|unavailable/i.test(msg)){
+        satures++;
+        if (essai < 1){ infoIA(`${m} est saturé, nouvel essai dans 3 s…`); await sleep(3000); continue; }
+        infoIA(`${m} est saturé, essai d'un autre modèle Gemini…`); break;
+      }
+      if (statut===429){ infoIA(`Quota atteint sur ${m}, essai d'un autre modèle Gemini…`); break; }
+      break; // autre erreur propre à ce modèle : on passe au suivant
+    }
+    if (!file.length && !relu){
+      relu = true;
+      try { const l = await modelesGemini(ia.cle, signal); ajouter([...arr(l.secours).filter(x=>/lite/.test(x)), l.modele, ...arr(l.secours)]); } catch(e){}
+    }
+  }
+  if (satures) throw {code:"surcharge"};
+  if (dernier && dernier.statut===429) throw {code:"rate_limited"};
+  throw {code:"upstream_error", message: dernier && dernier.msg};
+}
+/* Claude API en flux (SSE) : permet de longues réponses sans coupure ni délai d'attente HTTP. */
 async function appelAnthropic(ia, prompt, json, imgs, tier, signal){
   const content = [...imgs.map(i=>({type:"image", source:{type:"base64", media_type:i.type, data:i.data}})), {type:"text", text: prompt + (json ? "\n\nRéponds uniquement avec du JSON valide, sans texte autour." : "")}];
+  const corps = {model: MODELES_CLAUDE_API[tier] || MODELES_CLAUDE_API.default, max_tokens: tier==="quick" ? 8000 : 64000, stream:true,
+    output_config:{effort: tier==="quick" ? "low" : tier==="complex" ? "high" : "medium"}, messages:[{role:"user", content}]};
   const r = await fetch("https://api.anthropic.com/v1/messages", {method:"POST", signal,
     headers:{"content-type":"application/json", "x-api-key":ia.cle, "anthropic-version":"2023-06-01", "anthropic-dangerous-direct-browser-access":"true"},
-    body: JSON.stringify({model: MODELES_CLAUDE_API[tier] || MODELES_CLAUDE_API.default, max_tokens:16000, messages:[{role:"user", content}]})});
+    body: JSON.stringify(corps)});
   if (!r.ok){
     const err = await r.json().catch(()=>({})); const msg = str(err.error && err.error.message);
     if (r.status===401 || r.status===403) throw {code:"cle_invalide"};
-    if (r.status===429 || r.status===529) throw {code:"rate_limited"};
+    if (r.status===429) throw {code:"rate_limited"};
+    if (r.status===529 || r.status===503) throw {code:"surcharge"};
     if (/credit|balance/i.test(msg)) throw {code:"credit"};
     throw {code:"upstream_error", message: msg};
   }
-  const d = await r.json();
-  return arr(d.content).filter(b=>b.type==="text").map(b=>b.text).join("");
+  const lecteur = r.body.getReader(), dec = new TextDecoder();
+  let tampon = "", texte = "", arret = null;
+  for (;;){
+    const {done, value} = await lecteur.read();
+    if (done) break;
+    tampon += dec.decode(value, {stream:true}).replace(/\r/g, "");
+    let i;
+    while ((i = tampon.indexOf("\n\n")) >= 0){
+      const bloc = tampon.slice(0, i); tampon = tampon.slice(i + 2);
+      const ligne = bloc.split("\n").find(l=>l.startsWith("data:")); if (!ligne) continue;
+      let ev; try { ev = JSON.parse(ligne.slice(5)); } catch(e){ continue; }
+      if (ev.type==="content_block_delta" && ev.delta && ev.delta.type==="text_delta"){ texte += ev.delta.text; if (texte.length % 2000 < ev.delta.text.length) infoIA(`Claude écrit… (${Math.round(texte.length/1000)} k caractères)`); }
+      else if (ev.type==="message_delta" && ev.delta && ev.delta.stop_reason) arret = ev.delta.stop_reason;
+      else if (ev.type==="error"){ const t = ev.error && ev.error.type; throw t==="overloaded_error" ? {code:"surcharge"} : {code:"upstream_error", message: str(ev.error && ev.error.message)}; }
+    }
+  }
+  if (arret==="refusal") throw {code:"refused"};
+  if (!texte) throw {code:"empty_completion"};
+  return texte;
+}
+/* Répare un JSON coupé en cours de route : garde tout ce qui est complet et referme les structures ouvertes. */
+function reparerJSON(t){
+  t = str(t); const a = t.search(/[\[{]/); if (a < 0) return undefined; t = t.slice(a);
+  const pile = []; let dansChaine = false, echap = false; const coupes = [];
+  for (let i = 0; i < t.length; i++){
+    const ch = t[i];
+    if (dansChaine){ if (echap) echap = false; else if (ch === "\\") echap = true; else if (ch === '"') dansChaine = false; continue; }
+    if (ch === '"') dansChaine = true;
+    else if (ch === "{" || ch === "[") pile.push(ch === "{" ? "}" : "]");
+    else if (ch === "}" || ch === "]"){ pile.pop(); if (!pile.length){ try { return JSON.parse(t.slice(0, i + 1)); } catch(e){ return undefined; } } coupes.push([i + 1, pile.slice()]); }
+    else if (ch === ","){ coupes.push([i, pile.slice()]); }
+  }
+  for (let k = coupes.length - 1, n = 0; k >= 0 && n < 40; k--, n++){
+    const [pos, p] = coupes[k];
+    try { return JSON.parse(t.slice(0, pos).replace(/,\s*$/, "") + p.slice().reverse().join("")); } catch(e){}
+  }
+  return undefined;
 }
 async function verifierGemini(cle, etape){
   const avecDelai = (ms, f) => { const ctl = new AbortController(); const t = setTimeout(()=>ctl.abort(), ms); return f(ctl.signal).finally(()=>clearTimeout(t)); };
