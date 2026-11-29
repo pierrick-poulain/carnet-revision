@@ -190,7 +190,7 @@ a.tuile:hover{border-color:var(--accent)}
 /* Questions */
 .copie{background:var(--surface);border:1px solid var(--ligne);border-radius:var(--r);padding:22px clamp(16px,3.5vw,28px);box-shadow:var(--ombre);position:relative}
 .copie .num{display:inline-grid;place-items:center;min-width:28px;height:28px;border-radius:8px;background:var(--accent-doux);color:var(--accent);font:700 14px var(--f-texte);margin-bottom:10px}
-.enonce{font-size:16px;margin:0 0 16px;white-space:pre-wrap}
+.enonce{font-size:16px;margin:0 0 16px;white-space:pre-wrap;overflow-wrap:anywhere}
 .choix{display:flex;flex-direction:column;gap:8px}
 .choix button{display:grid;grid-template-columns:20px 1fr;gap:12px;text-align:left;background:var(--surface);border:1px solid var(--ligne);padding:11px 14px;cursor:pointer;border-radius:10px;align-items:start;transition:border-color .12s,background .12s}
 .choix button:hover{border-color:var(--accent)}
@@ -315,7 +315,7 @@ a.tuile:hover{border-color:var(--accent)}
 .schema-tech img{display:block;max-width:100%;height:auto;margin:0 auto}
 .schema-tech figcaption{font:13px/1.5 var(--f-texte);color:#5f6776;margin-top:8px}
 .schema-tech figcaption b{color:#171a22}
-.galerie-schemas{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+.galerie-schemas{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:14px}
 .galerie-schemas .schema-tech{margin:0}
 .schema{margin:14px 0;padding:12px;background:var(--surface-2);border-radius:12px}
 .schema svg{display:block;width:100%;max-width:680px;aspect-ratio:16/9;background:var(--surface);border-radius:10px;margin:0 auto}
@@ -343,7 +343,7 @@ a.tuile:hover{border-color:var(--accent)}
 .journal{font:13px/1.6 var(--f-mono);color:var(--doux);white-space:pre-wrap}
 .ligne-item{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--ligne)}
 .ligne-item > span{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
-.texte-cours{white-space:pre-wrap;font-size:14px;max-height:420px;overflow:auto;border:1px solid var(--ligne);border-radius:10px;padding:12px;background:var(--surface);margin-top:8px}
+.texte-cours{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;max-height:420px;overflow:auto;border:1px solid var(--ligne);border-radius:10px;padding:12px;background:var(--surface);margin-top:8px}
 details summary{cursor:pointer}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -368,7 +368,7 @@ const NB_COULEURS = 6;
 
 const LS = {
   get(k,d){ try{ const v = localStorage.getItem("ci:"+k); return v==null ? d : JSON.parse(v); }catch(e){ return d; } },
-  set(k,v){ try{ localStorage.setItem("ci:"+k, JSON.stringify(v)); }catch(e){} },
+  set(k,v){ try{ localStorage.setItem("ci:"+k, JSON.stringify(v)); return true; }catch(e){ return false; } },
   del(k){ try{ localStorage.removeItem("ci:"+k); }catch(e){} }
 };
 function h(tag, props, ...kids){
@@ -396,7 +396,7 @@ function toast(msg){ const t = h("div",{class:"toast",role:"status"},msg); docum
 function slug(t){ return (t||"cours").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40) || "cours"; }
 function uid(){ return Math.random().toString(36).slice(2,8); }
 function norm(t){ return String(t||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-z0-9]+/g," ").trim(); }
-function arr(x){ return Array.isArray(x) ? x : []; }
+function arr(x){ return Array.isArray(x) ? x.filter(v=>v!=null) : []; }
 function str(x){ return x==null ? "" : String(x); }
 function couleur(i){ const n = ((Number(i)||1)-1) % NB_COULEURS + 1; return `var(--tab${n})`; }
 function dateFr(d){ return new Date(d).toLocaleDateString("fr-FR",{day:"2-digit",month:"2-digit",year:"numeric"}); }
@@ -512,7 +512,8 @@ async function deriverCle(mdp, sel, iterations){
 async function dechiffrer(cle, octets){ return new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM", iv:octets.slice(0,12)}, cle, octets.slice(12))); }
 async function degzip(octets){ const flux = new Blob([octets]).stream().pipeThrough(new DecompressionStream("gzip")); return new Uint8Array(await new Response(flux).arrayBuffer()); }
 async function chargerDonnees(meta){
-  const brut = new Uint8Array(await (await fetch(`donnees/carnet.bin?v=${meta.version}`)).arrayBuffer());
+  const rep = await fetch(`donnees/carnet.bin?v=${meta.version}`); if (!rep.ok) throw {code:"donnees_absentes"};
+  const brut = new Uint8Array(await rep.arrayBuffer());
   let clair; try { clair = await dechiffrer(W.cle, brut); } catch(e){ throw {code:"mauvais_mdp"}; }
   W.donnees = JSON.parse(new TextDecoder().decode(await degzip(clair)));
   W.version = meta.version;
@@ -797,7 +798,7 @@ function entrerWeb(){
   appliquerPolice();
   const d = W.donnees || {};
   S.cours = arr(d.cours); S.videos = arr(d.videos); S.pret = true; S.owner = false; S.tts = null;
-  window.addEventListener("hashchange", rendre);
+  if (!S.ecoute){ window.addEventListener("hashchange", rendre); S.ecoute = true; }
   rendre();
 }
 
@@ -813,10 +814,32 @@ function ecranRefus(raison){
   porte("ACCÈS REFUSÉ", [
     h("h1",{style:"color:var(--rouge)"},"Accès impossible"),
     h("p",{class:"erreur"}, raison),
-    h("p",null,"Ce carnet fonctionne uniquement avec ton propre compte Claude : c'est lui qui rédige les fiches et corrige tes copies, sur ton forfait à toi. Sans cette autorisation, le carnet reste fermé."),
+    h("p",null,"Ici, le carnet fonctionne avec ton propre compte Claude : c'est lui qui rédige les fiches et corrige tes copies, sur ton forfait à toi."),
+    h("p",null,"Pas de Claude, ou ça ne marche pas ? Le même carnet existe en version web, avec une clé Gemini gratuite : ",
+      h("a",{href:LIEN_SITE_WEB,target:"_blank",rel:"noopener"},"ouvrir le carnet web"), " (demande le mot de passe de la classe)."),
     h("div",{class:"rangee"},
-      h("a",{class:"btn",href:"https://claude.ai",target:"_blank",rel:"noopener"},"Quitter le carnet"),
+      h("a",{class:"btn",href:LIEN_SITE_WEB,target:"_blank",rel:"noopener"},"Ouvrir la version web"),
+      h("a",{class:"btn discret",href:"https://claude.ai",target:"_blank",rel:"noopener"},"Quitter le carnet"),
       h("button",{class:"btn discret",onclick:async()=>{ try{ await S.perms.manage(); }catch(e){ toast("Ouvre le menu Autorisations de la page pour changer d'avis."); } location.reload(); }},"J'ai changé d'avis"))
+  ]);
+}
+/* Claude n'est pas fourni à la page : le plus souvent un visiteur non connecté, ou la page ouverte seule hors de claude.ai. */
+function ecranConnexion(){
+  let encadre = true; try { encadre = window.self !== window.top; } catch(e){ encadre = true; }
+  const lienCarnet = h("a",{class:"btn plein",href:LIEN_CLAUDE_AI,target:"_blank",rel:"noopener"},"Ouvrir le carnet sur claude.ai");
+  porte("CONNEXION", [
+    h("h1",null,"Connecte-toi à claude.ai"),
+    encadre
+      ? h("p",null,h("span",{class:"surl"},"Tu n'es pas connecté à claude.ai dans ce navigateur."), " Clique sur « Connexion » en haut à droite de cette page, connecte-toi avec ton compte Claude, puis recharge la page. Le carnet utilisera ton propre abonnement.")
+      : h("p",null,h("span",{class:"surl"},"Cette page est ouverte seule, en dehors de claude.ai."), " Le carnet ne peut utiliser ton Claude que depuis son adresse claude.ai, dans un navigateur où tu es connecté."),
+    h("ul",{class:"kit"},
+      h("li",null,h("span",null,"Ouvre l'adresse ", h("b",null,"claude.ai/artifact/WW38c3fGYeFh8GQ5ZTr5D5"), " dans Chrome, Edge, Firefox ou Safari.")),
+      h("li",null,h("span",null,"Évite les aperçus de lien (Discord, WhatsApp…) : ils n'ont pas accès à ton compte.")),
+      h("li",null,h("span",null,"Toujours bloqué une fois connecté ? Demande à être invité avec ton e-mail (bouton Partager)."))),
+    h("div",{class:"rangee"},
+      encadre ? h("a",{class:"btn plein",href:"https://claude.ai/login",target:"_blank",rel:"noopener"},"Se connecter à claude.ai") : lienCarnet,
+      h("button",{class:"btn",onclick:()=>location.reload()},"Recharger"),
+      h("a",{class:"btn discret",href:LIEN_SITE_WEB,target:"_blank",rel:"noopener"},"Pas de Claude ? Version web (Gemini)"))
   ]);
 }
 async function demarrer(){
@@ -824,12 +847,12 @@ async function demarrer(){
   if (!window.claude || !window.claude.use) return demarrerWeb();
   const [sample, perms] = await Promise.all([claude.use("sample"), claude.use("permissions")]);
   S.sample = sample; S.perms = perms;
-  if (!sample) return ecranRefus("Claude n'est pas joignable depuis cette page. Ouvre le lien sur claude.ai en étant connecté.");
+  if (!sample) return ecranConnexion();
   let etat = "prompt";
   try { if (perms) etat = await perms.state("sample"); } catch(e){}
   if (etat==="denied") return ecranRefus("Tu as refusé que le carnet utilise ton compte Claude.");
   if (etat==="granted" && LS.get("kit")==="v1") return entrer();
-  if (etat==="granted") return porteKit();
+  if (etat==="granted"){ const refus = await sondage(); if (refus && refus.code!=="rate_limited") return ecranRefus(raisonConnexion(refus)); return porteKit(); }
   porte("1 / 2", [
     h("h1",null,"Connecte ton Claude"),
     h("p",null,"Le carnet rédige des fiches, des cartes mémo, des cartes mentales, des explications animées et des sujets de partiel à partir des cours de la classe, puis corrige tes réponses."),
@@ -839,17 +862,30 @@ async function demarrer(){
       h("button",{class:"btn rouge",onclick:()=>ecranRefus("Tu as choisi de ne pas connecter ton compte Claude.")},"Refuser"))
   ]);
 }
+const LIEN_SITE_WEB = "https://pierrick-poulain.github.io/carnet-revision/";
+function raisonConnexion(e){
+  const c = e && e.code;
+  if (c==="not_granted") return "Tu n'as pas autorisé le carnet à utiliser ton compte Claude (ou ton organisation l'interdit).";
+  if (c==="sampling_disabled" || c==="capability_disabled" || c==="capability_removed" || c==="not_declared")
+    return "Ton compte Claude ne permet pas à un artefact partagé d'utiliser Claude (compte gratuit, application pas à jour, ou réglage de ton organisation).";
+  if (c==="rate_limited") return e.reason==="usage_limit" ? "Tu as atteint la limite d'utilisation de ton forfait Claude pour le moment." : "Trop de demandes d'un coup : attends une minute puis recharge la page.";
+  if (c==="session_expired") return "Ta session claude.ai a expiré : reconnecte-toi sur claude.ai puis rouvre le lien.";
+  return `Claude n'a pas pu répondre (code : ${c || "inconnu"}). Recharge la page dans un instant.`;
+}
 async function connecter(){
-  let ok = false;
+  let refus = null;
   try {
-    if (S.perms){ const r = await S.perms.request(["sample"]); ok = r && r.sample==="granted"; if (!ok && !(r && r.sample==="denied")) ok = await sondage(); }
-    else ok = await sondage();
-  } catch(e){ ok = false; }
-  if (!ok) return ecranRefus("Tu n'as pas autorisé le carnet à utiliser ton compte Claude.");
+    if (S.perms){
+      const r = await S.perms.request(["sample"]);
+      if (r && r.sample==="denied") refus = {code:"not_granted"};
+    }
+    if (!refus) refus = await sondage();   // vérifie que Claude répond vraiment pour ce compte
+  } catch(e){ refus = e && e.code ? e : {code:"upstream_error"}; }
+  if (refus) return ecranRefus(raisonConnexion(refus));
   porteKit();
 }
 async function sondage(){
-  try { await S.sample("Réponds seulement : OK", {modelTier:"quick"}); return true; } catch(e){ return false; }
+  try { await S.sample("Réponds seulement : OK", {modelTier:"quick"}); return null; } catch(e){ return e && e.code ? e : {code:"upstream_error"}; }
 }
 function porteKit(){
   porte("2 / 2", [
@@ -876,7 +912,7 @@ async function entrer(){
   const [db, user, assets, tts] = await Promise.all([claude.use("db"), claude.use("user"), claude.use("assets"), claude.use("tts")]);
   S.db = db; S.user = user; S.assets = assets; S.tts = tts;
   S.owner = user ? await user.isOwner() : false;
-  window.addEventListener("hashchange", rendre);
+  if (!S.ecoute){ window.addEventListener("hashchange", rendre); S.ecoute = true; }
   rendre();
   if (!db){ S.dbErreur = "Les cours partagés ne sont pas accessibles depuis cette vue."; rendre(); return; }
   let premier = true;
@@ -885,12 +921,20 @@ async function entrer(){
   db.collection("cours").onSnapshot(snap=>{
     S.cours = snap.docs.map(d=>({id:d.id, ...d.data()})).sort((a,b)=>(a.ordre||0)-(b.ordre||0) || str(a.titre).localeCompare(str(b.titre)));
     const etaitPret = S.pret; S.pret = true;
+    const erreurAvant = S.dbErreur;
     if (!snap.metadata.fromCache){ premier = false; clearTimeout(minuteur); S.dbErreur = null; }
     const sig = JSON.stringify(S.cours);
-    if (sig!==signature || !etaitPret){ signature = sig; rendre(); }
+    const avaitErreur = !!erreurAvant && !S.dbErreur;
+    if (sig!==signature || !etaitPret || avaitErreur){
+      signature = sig;
+      const occupe = etaitPret && !avaitErreur && (vueCourante()==="ajout" || S.epreuve || (S.videoJeton && !S.videoJeton.stop));
+      if (occupe){ const nav = document.querySelector(".intercalaires"); if (nav) nav.replaceWith(intercalaires(vueCourante())); } else rendre();
+    }
   }, e=>{ clearTimeout(minuteur); S.pret = true; S.dbErreur = "Impossible de lire les cours ("+e.code+")."; rendre(); });
+  let sigVideos = "";
   db.collection("videos").onSnapshot(snap=>{
     S.videos = snap.docs.map(d=>({id:d.id,...d.data()}));
+    const sv = JSON.stringify(S.videos.map(v=>[v.id, v.url, v.coursId])); if (sv===sigVideos) return; sigVideos = sv;
     if (coursActif && vueCourante().startsWith("c-") && (S.outil[coursActif.id] || LS.get("outil:"+coursActif.id,"fiche"))==="anim") rafraichirOutil();
   }, ()=>{});
 }
@@ -941,6 +985,7 @@ function intercalaires(vue){
     h("a",{class:"inter neutre",href:"#ajout","aria-current":vue==="ajout"?"page":null},h("span",null,S.owner?"Ajouter un cours":"Mes fichiers")));
 }
 function rendre(){
+  arreterVoix(); S.epreuve = false;
   const vue = vueCourante();
   let folio = "Accueil", contenu;
   if (vue==="ajout"){ folio = S.owner ? "Ajout de cours" : "Mes fichiers"; contenu = S.owner ? vueAjout() : vueAtelier(); }
@@ -1036,14 +1081,22 @@ function vueCours(c){
   return v;
 }
 function rafraichirOutil(){
+  arreterVoix();
   const c = coursActif; if (!c || !zoneOutil) return;
   const d = S.detail[c.id]; if (!d) return;
   const outil = S.outil[c.id] || LS.get("outil:"+c.id,"fiche");
+  if (S.partie[c.id] && S.partie[c.id]!=="tout" && !d.parties.some(p=>p.id===S.partie[c.id])) S.partie[c.id] = "tout";
   if (!d.parties.length && outil!=="cours" && outil!=="anim"){
     zoneOutil.replaceChildren(h("div",{class:"vide"},h("p",null,"Ce cours n'a encore aucune partie."), S.owner ? h("a",{class:"btn",href:"#ajout"},"Ajouter une partie") : null)); return;
   }
   const f = {fiche:outilFiches, memo:outilMemo, carte:outilGenere, anim:outilAnim, exos:outilExos, partiel:outilPartiel, cours:outilCours}[outil] || outilGenere;
-  zoneOutil.replaceChildren(f(c, outil));
+  try { zoneOutil.replaceChildren(f(c, outil)); }
+  catch(e){
+    console.error(e);
+    let cles = []; try { cles = Object.keys(localStorage).filter(k=>k.startsWith(`ci:gen:${c.id}:`) || k===`ci:anim:${c.id}`); } catch(_){}
+    zoneOutil.replaceChildren(h("div",{class:"vide"}, h("p",{class:"erreur"},"Un contenu enregistré est illisible et empêche l'affichage."),
+      h("button",{class:"btn plein",onclick:()=>{ try{ cles.forEach(k=>localStorage.removeItem(k)); }catch(_){} rafraichirOutil(); }},"Effacer mes contenus de ce cours et réessayer")));
+  }
 }
 function choixPartie(c, onchange){
   const d = S.detail[c.id];
@@ -1228,7 +1281,7 @@ async function generer(c, kind, pid, zone, regen, extra){
   try {
     const data = await demander(GEN[kind].prompt(corp.txt, c, extra, pid), {tier:GEN[kind].tier, regen});
     if (!data || typeof data!=="object") throw {code:"invalid_json"};
-    if (kind!=="anim") LS.set(`gen:${c.id}:${cleContenu(kind,pid)}`, data);
+    if (kind!=="anim" && !LS.set(`gen:${c.id}:${cleContenu(kind,pid)}`, data)){ toast("Stockage du navigateur plein : contenu affiché mais pas enregistré"); zone.replaceChildren(afficherContenu(c, kind, data, pid)); return; }
     if (kind==="anim"){ LS.set(`anim:${c.id}`, {data, pid, sujet: extra||"", le: Date.now()}); zone.replaceChildren(lecteurVideo(c, data, corp, pid)); return; }
     if (coursActif===c) rafraichirOutil();
   } catch(e){
@@ -1244,7 +1297,7 @@ function afficherContenu(c, kind, data, pid){
 }
 const PDFCACHE = {};
 function pdfDoc(url){
-  if (!PDFCACHE[url]) PDFCACHE[url] = Promise.all([pdfjs(), urlFichier(url)]).then(([lib, u])=>lib.getDocument({url:u, disableRange:true, disableStream:true}).promise);
+  if (!PDFCACHE[url]) PDFCACHE[url] = Promise.all([pdfjs(), urlFichier(url)]).then(([lib, u])=>lib.getDocument({url:u, disableRange:true, disableStream:true}).promise).catch(e=>{ delete PDFCACHE[url]; throw e; });
   return PDFCACHE[url];
 }
 function figureDiapo(url, page, nom){
@@ -1473,7 +1526,7 @@ async function genererMemo(c, pid, n, zone, ajout){
       const nouvelles = arr(data && data.cartes).filter(k=>k && k.recto && k.verso && !vus.has(norm(k.recto))).slice(0, taille);
       if (!nouvelles.length) break;
       base.push(...nouvelles); faites += nouvelles.length;
-      LS.set(`gen:${c.id}:${cle}`, {cartes: base});
+      if (!LS.set(`gen:${c.id}:${cle}`, {cartes: base})) toast("Stockage du navigateur plein : cartes non enregistrées");
     }
     toast(`${faites} cartes ${ajout ? "ajoutées" : "prêtes"}`);
   } catch(e){
@@ -1557,7 +1610,7 @@ function outilAnim(c){
   const d = S.detail[c.id];
   const bloc = [];
   bloc.push(h("h2",null,"Vidéos du cours"));
-  if (vids.length) bloc.push(h("div",{class:"videos"}, vids.map(v=>h("figure",{style:"margin:0"}, h("video",{src:v.url, controls:true, preload:"metadata"}), h("figcaption",{class:"etiq",style:"margin-top:6px"},str(v.titre))))));
+  if (vids.length) bloc.push(h("div",{class:"videos"}, vids.map(v=>h("figure",{style:"margin:0"}, (()=>{ const vid = h("video",{controls:true, preload:"metadata"}); urlFichier(v.url).then(u=>{ vid.src = u; }).catch(()=>{}); return vid; })(), h("figcaption",{class:"etiq",style:"margin-top:6px"},str(v.titre))))));
   else bloc.push(h("p",{class:"etiq"},"Aucune vidéo déposée pour ce cours pour l'instant."));
   bloc.push(h("div",{class:"sep"}), h("h2",null,"Vidéo explicative à la demande"),
     h("p",null,"Claude écrit le script, puis la vidéo se joue scène par scène : la voix commente exactement ce qui apparaît à l'écran (étapes, chiffres, formules, schémas et diapositives du cours). Compte 1 à 3 minutes de préparation."));
@@ -1574,8 +1627,9 @@ async function parler(texte, jeton){
   if (jeton.stop) return;
   if (S.tts){
     try { await S.tts.speak(texte.slice(0,2000), {language:"fr", rate: jeton.rate || 1}); return; }
-    catch(e){ if (e && e.code==="viewer_stopped") { jeton.stop = true; return; } if (e && e.code!=="busy") S.tts = null; }
+    catch(e){ if (jeton.stop) return; if (e && e.code==="viewer_stopped") { jeton.stop = true; return; } if (e && e.code!=="busy") S.tts = null; }
   }
+  if (jeton.stop) return;
   if ("speechSynthesis" in window && !jeton.muet){
     await new Promise(res=>{
       try { const u = new SpeechSynthesisUtterance(texte); u.lang = "fr-FR"; u.rate = jeton.rate || 1.02; const vf = speechSynthesis.getVoices().filter(v=>/^fr/i.test(v.lang)); const meilleure = vf.find(v=>/natural|neural|google|online/i.test(v.name)) || vf[0]; if (meilleure) u.voice = meilleure; u.onend = res; u.onerror = res; speechSynthesis.cancel(); speechSynthesis.speak(u); jeton.utt = u; }
@@ -1665,7 +1719,7 @@ function lecteurVideo(c, data, ctx, pid){
     if (sc.type==="courbe") setTimeout(()=>scene.querySelectorAll(".v-trace").forEach(p=>p.classList.add("on")), 300);
   }
   async function jouer(k){
-    couper(jeton); jeton = {stop:false, rate:vitesse}; const j = jeton;
+    couper(jeton); arreterVoix(); jeton = {stop:false, rate:vitesse}; const j = jeton; S.videoJeton = j;
     poser(k);
     const temps = arr(scenes[k].temps).filter(x=>x && x.dit);
     if (!temps.length) montrer(99);
@@ -1675,6 +1729,7 @@ function lecteurVideo(c, data, ctx, pid){
     }
     for (const tp of temps){
       if (j.stop) return;
+      if (!document.body.contains(stage)){ couper(j); return; }
       const m = tp.montre==null ? null : Number(tp.montre);
       if (m!=null && isFinite(m)) montrer(m); else if (scenes[k].type!=="titre" && !scene.querySelector(".rv.on")) montrer(-1);
       sous.textContent = sousTitres ? str(tp.dit) : "";
@@ -1713,6 +1768,8 @@ function lecteurVideo(c, data, ctx, pid){
   return h("div",null, h("h3",{style:"margin-bottom:10px"},str(data.titre)), stage, controles, srcZone,
     h("p",{class:"etiq",style:"margin-top:8px"}, S.tts ? "Voix : Claude" : "Voix : synthèse vocale de ton navigateur"));
 }
+function arreterVoix(){ if (S.videoJeton) S.videoJeton.stop = true; try{ speechSynthesis.cancel(); }catch(e){} try{ S.tts && S.tts.stop(); }catch(e){} }
+function nombreFr(v){ const n = Number(v); return isFinite(n) ? n.toLocaleString("fr-FR", {maximumFractionDigits:6}) : str(v); }
 function couper(jeton){ jeton.stop = true; try{ S.tts && S.tts.stop(); }catch(e){} try{ speechSynthesis.cancel(); }catch(e){} }
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,Number(v)||0));
 function dessinerElement(el){
@@ -1832,13 +1889,14 @@ function nettoyerQuestions(data){
   return arr(data && data.questions).filter(q=>q && q.enonce).map(q=>{
     const t = ["qcm","numerique","texte"].includes(q.type) ? q.type : "texte";
     const out = {...q, type:t, enonce:str(q.enonce), points: Math.max(0, Number(q.points)||1)};
-    if (t==="qcm"){ out.choix = arr(q.choix).map(str).slice(0,6); out.bonne = Number(q.bonne)||0; if (out.choix.length<2) out.type = "texte"; }
+    if (t==="qcm"){ out.choix = arr(q.choix).map(str).slice(0,6); const b = Number(q.bonne); if (out.choix.length<2 || !Number.isInteger(b) || b<0 || b>=out.choix.length){ out.type = "texte"; out.attendu = out.attendu || q.explication || ""; } else out.bonne = b; }
     if (t==="numerique"){ out.valeur = Number(q.valeur); out.tolerance_pct = clamp(q.tolerance_pct||2, .5, 10); if (!isFinite(out.valeur)) out.type = "texte"; }
     return out;
   });
 }
 function lireNombre(t){
-  let x = str(t).trim().replace(/\s/g,"").replace(",",".").replace(/×10\^?/i,"e").replace(/x10\^?/i,"e");
+  let x = str(t).trim().replace(/\s/g,"").replace(/[−–]/g,"-").replace(/[×x·⋅]10\^?/i,"e");
+  x = x.includes(".") || (x.match(/,/g)||[]).length>1 ? x.replace(/,/g,"") : x.replace(",",".");
   const m = x.match(/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?/i);
   return m ? Number(m[0]) : NaN;
 }
@@ -1907,7 +1965,7 @@ async function lancerExos(c, n, zone){
         bloc = [h("b",null, juste ? "Juste." : `Faux. La bonne réponse : ${q.choix[q.bonne]||"?"}`), h("div",{class:"ecrit"},str(q.explication))];
       } else if (q.type==="numerique"){
         juste = verifNum(q, etat.rep);
-        bloc = [h("b",null, juste ? `Juste : ${q.valeur} ${str(q.unite)}` : `Faux. Résultat attendu : ${q.valeur} ${str(q.unite)} (± ${q.tolerance_pct} %)`), h("div",{class:"ecrit"},str(q.explication))];
+        bloc = [h("b",null, juste ? `Juste : ${nombreFr(q.valeur)} ${str(q.unite)}` : `Faux. Résultat attendu : ${nombreFr(q.valeur)} ${str(q.unite)} (± ${q.tolerance_pct} %)`), h("div",{class:"ecrit"},str(q.explication))];
       } else {
         corr.replaceChildren(occupe("Claude corrige ta réponse…"));
         try {
@@ -1926,10 +1984,10 @@ ${corp.txt.slice(0,60000)}
 >>>`, {tier:"default", regen:true});
           juste = r.verdict==="juste";
           bloc = [h("b",null,{juste:"Juste.",partiel:"Partiellement juste.",faux:"Insuffisant."}[r.verdict]||"Corrigé"), h("div",{class:"ecrit"},str(r.commentaire)), h("p",null,"Corrigé : "), h("div",{class:"ecrit"},str(r.correction))];
-        } catch(e){ bloc = [h("b",null,msgErreur(e)), h("p",null,"Éléments attendus :"), h("div",{class:"ecrit"},str(q.attendu))]; }
+        } catch(e){ etat.panne = true; bloc = [h("b",null,msgErreur(e)), h("p",null,"Éléments attendus :"), h("div",{class:"ecrit"},str(q.attendu))]; }
       }
       if (juste) score++;
-      if (!c.temp) noterStat(c.id, juste); else noterStat("perso", juste);
+      if (!etat.panne){ if (!c.temp) noterStat(c.id, juste); else noterStat("perso", juste); }
       i++;
       corr.replaceChildren(h("div",{class:"correction"+(juste?" bon":"")}, bloc, badgeSource(q.source, corp),
         h("div",{class:"rangee",style:"margin-top:12px"}, h("button",{class:"btn",onclick:suivante}, i<qs.length ? "Question suivante" : "Voir mon score"))));
@@ -1968,11 +2026,18 @@ async function lancerPartiel(c, n, duree, zone){
       const lot = nettoyerQuestions(await demander(promptQuestions(c, corp.txt, taille, "partiel", qs.map(q=>q.enonce)), {tier:"default", regen:true}));
       qs = qs.concat(lot.slice(0, taille));
     }
+    if (qs.length < n){
+      zone.replaceChildren(occupe(`Il manque ${n-qs.length} question(s), ajout en cours…`));
+      const lot = nettoyerQuestions(await demander(promptQuestions(c, corp.txt, n-qs.length, "partiel", qs.map(q=>q.enonce)), {tier:"default", regen:true}));
+      qs = qs.concat(lot.slice(0, n-qs.length));
+    }
   }
   catch(e){ if (!qs.length){ zone.replaceChildren(h("p",{class:"erreur"},msgErreur(e)), h("button",{class:"btn",onclick:()=>lancerPartiel(c,n,duree,zone)},"Réessayer")); return; } toast(`Sujet incomplet (${qs.length} questions) : ${msgErreur(e)}`); }
   if (!qs.length){ zone.replaceChildren(h("p",{class:"erreur"},"Le sujet n'a pas pu être composé. Réessaie.")); return; }
   const tot = qs.reduce((a,q)=>a+q.points,0) || 1;
-  qs.forEach(q=>{ q.points = Math.round(q.points*20/tot*4)/4; });
+  qs.forEach(q=>{ q.points = Math.max(0.25, Math.round(q.points*20/tot*4)/4); });
+  { const ecart = Math.round((20 - qs.reduce((a,q)=>a+q.points,0))*4)/4; const der = qs[qs.length-1]; der.points = Math.max(0.25, der.points + ecart); }
+  S.epreuve = true;
   const etats = qs.map((q,k)=>({id:"pa"+k}));
   const fin = Date.now() + duree*60000;
   const affiche = h("b",null,"");
@@ -1988,7 +2053,7 @@ async function lancerPartiel(c, n, duree, zone){
     affiche.classList.toggle("urgent", r < 5*60000);
     if (r<=0 && !rendu){ clearInterval(tick); toast("Temps écoulé : copie ramassée."); rendre_(); }
   }, 500);
-  const rendre_ = ()=>{ if (rendu) return; rendu = true; clearInterval(tick); corrigerPartiel(c, qs, etats, corp, zone, duree*60000 - Math.max(0,fin-Date.now())); };
+  const rendre_ = ()=>{ if (rendu) return; rendu = true; S.epreuve = false; clearInterval(tick); corrigerPartiel(c, qs, etats, corp, zone, duree*60000 - Math.max(0,fin-Date.now())); };
   function boutonRendre(){
     zoneRendre.replaceChildren(h("button",{class:"btn plein",onclick:()=>{
       const nr = etats.filter(e=>e.rep!=null&&e.rep!=="").length;
@@ -2013,7 +2078,7 @@ async function corrigerPartiel(c, qs, etats, corp, zone, duree){
   });
   const pourClaude = lignes.map(({k,q,rep,auto})=>({
     num:k+1, type:q.type, points:q.points, enonce:q.enonce,
-    reponse_attendue: q.type==="qcm" ? q.choix[q.bonne] : q.type==="numerique" ? `${q.valeur} ${str(q.unite)}` : str(q.attendu),
+    reponse_attendue: q.type==="qcm" ? q.choix[q.bonne] : q.type==="numerique" ? `${nombreFr(q.valeur)} ${str(q.unite)}` : str(q.attendu),
     reponse_etudiant: q.type==="qcm" ? (rep!=null ? q.choix[rep] : "(pas de réponse)") : (str(rep).slice(0,5000) || "(pas de réponse)"),
     note_automatique: auto
   }));
@@ -2041,7 +2106,7 @@ ${corp.txt.slice(0,120000)}
     const pts = auto!=null ? auto : clamp(n.points, 0, q.points);
     total += pts;
     const repTxt = q.type==="qcm" ? (rep!=null ? q.choix[rep] : "(pas de réponse)") : (str(rep) || "(pas de réponse)");
-    const attendu = q.type==="qcm" ? q.choix[q.bonne] : q.type==="numerique" ? `${q.valeur} ${str(q.unite)}` : str(q.attendu);
+    const attendu = q.type==="qcm" ? q.choix[q.bonne] : q.type==="numerique" ? `${nombreFr(q.valeur)} ${str(q.unite)}` : str(q.attendu);
     return h("div",{class:"copie"}, enteteQuestion(q, k+1),
       h("p",null,h("span",{class:"etiq"},"Ta réponse"),h("br"),h("span",{class:"ecrit"},repTxt)),
       h("div",{class:"correction"+(pts>=q.points?" bon":"")},
@@ -2205,7 +2270,8 @@ async function ajouter({selCours, titre, matiere, nuancier, type, fichiers, titr
   };
   for (const f of files){
     const n = f.name.replace(/\.[^.]+$/,"");
-    if (coll==="video" || /^video\//.test(f.type)){
+    if (coll==="video" && !/^video\//.test(f.type)){ log(`${f.name} : ce n'est pas une vidéo MP4, fichier ignoré.`); continue; }
+    if (/^video\//.test(f.type)){
       if (!S.assets){ log(`${f.name} : le dépôt de vidéos n'est pas disponible ici.`); continue; }
       log(`${f.name} : envoi de la vidéo…`);
       const a = await S.assets.upload(f);
@@ -2221,7 +2287,8 @@ async function ajouter({selCours, titre, matiere, nuancier, type, fichiers, titr
     await enregistrer(n, r.texte, fichier);
     log(`${f.name} : ajouté (${Math.round(r.texte.length/1000)} k caractères).`);
   }
-  if (colle.value.trim()){
+  if (colle.value.trim() && coll==="video") log("Texte collé ignoré : choisis le type « Partie(s) de cours » pour l'ajouter.");
+  if (colle.value.trim() && coll!=="video"){
     await enregistrer(titreColle.value.trim() || "Texte collé", colle.value.trim(), null);
     log("Texte collé : ajouté."); colle.value = ""; titreColle.value = "";
   }
@@ -2231,7 +2298,7 @@ async function ajouter({selCours, titre, matiere, nuancier, type, fichiers, titr
 }
 async function supprimerCours(c){
   const base = `cours/${c.id}`;
-  for (const sub of ["parties","partiels","contenus"]){
+  for (const sub of ["parties","partiels","contenus","schemas"]){
     const snap = await S.db.collection(base+"/"+sub).get();
     for (const d of snap.docs) await S.db.doc(`${base}/${sub}/${d.id}`).delete();
   }
@@ -2267,7 +2334,8 @@ function vueAtelierCorps(){
     S.temp = {id:"perso", temp:true, titre: files.length===1 ? files[0].name.replace(/\.[^.]+$/,"").slice(0,40) : `${files.length} fichiers`, matiere:"Mon fichier", couleur:0};
     S.detail.perso = {ok:true, parties, partiels:[], contenus:{}};
     S.partie.perso = "tout";
-    LS.del("gen:perso:fiche-tout"); LS.del("gen:perso:memo-tout"); LS.del("gen:perso:carte-tout");
+    try { Object.keys(localStorage).filter(k=>/^ci:(gen:perso:|anim:perso|leitner:perso)/.test(k)).forEach(k=>localStorage.removeItem(k)); } catch(e){}
+    S.ficheSel = S.ficheSel || {}; delete S.ficheSel.perso;
     location.hash = "perso"; rendre();
   }},"Ouvrir dans le carnet");
   return h("div",{class:"formulaire",style:"margin-top:12px"},
@@ -2275,7 +2343,7 @@ function vueAtelierCorps(){
     h("label",null,"Fichiers",inp), h("div",{class:"rangee"},go), journal);
 }
 
-demarrer();
+demarrer().catch(e=>{ console.error(e); (W.actif ? ecranRefusWeb : ecranRefus)("Le carnet n'a pas pu démarrer. Recharge la page."); });
 </script>
 
 </body>
