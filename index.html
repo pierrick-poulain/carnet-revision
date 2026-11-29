@@ -368,7 +368,15 @@ const NB_COULEURS = 6;
 
 const LS = {
   get(k,d){ try{ const v = localStorage.getItem("ci:"+k); return v==null ? d : JSON.parse(v); }catch(e){ return d; } },
-  set(k,v){ try{ localStorage.setItem("ci:"+k, JSON.stringify(v)); return true; }catch(e){ return false; } },
+  set(k,v,opt){
+    try {
+      if (/^(gen|anim):/.test(k) && v && typeof v === "object" && !Array.isArray(v)){
+        v = {...v, _maj: v._maj || Date.now(), _ia: v._ia || sourceIA()};
+        if (!opt || opt.historique !== false){ const ancien = this.get(k, null); if (ancien && JSON.stringify(ancien) !== JSON.stringify(v)) ajouterHistorique(k, ancien); }
+      }
+      localStorage.setItem("ci:"+k, JSON.stringify(v)); return true;
+    } catch(e){ return false; }
+  },
   del(k){ try{ localStorage.removeItem("ci:"+k); }catch(e){} }
 };
 function h(tag, props, ...kids){
@@ -396,6 +404,39 @@ function toast(msg){ const t = h("div",{class:"toast",role:"status"},msg); docum
 function slug(t){ return (t||"cours").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40) || "cours"; }
 function uid(){ return Math.random().toString(36).slice(2,8); }
 function norm(t){ return String(t||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"").replace(/[^a-z0-9]+/g," ").trim(); }
+/* Historique : les 3 versions précédentes de chaque contenu, pour ne jamais rien perdre en régénérant ou en important. */
+const MAX_VERSIONS = 3;
+function sourceIA(){ return W.actif ? `${nomIA()} (site web)` : "Claude (claude.ai)"; }
+function ajouterHistorique(k, ancien){
+  const hk = "ci:hist:" + k;
+  let liste = [];
+  try { liste = JSON.parse(localStorage.getItem(hk) || "[]"); } catch(e){}
+  if (!Array.isArray(liste)) liste = [];
+  liste = [ancien, ...liste.filter(x=>x && x._maj !== ancien._maj)].slice(0, MAX_VERSIONS);
+  for (let n = liste.length; n > 0; n--){
+    try { localStorage.setItem(hk, JSON.stringify(liste.slice(0, n))); return; } catch(e){}
+  }
+}
+function historique(k){ const l = LS.get("hist:" + k, []); return Array.isArray(l) ? l : []; }
+function restaurerVersion(k, i){
+  const liste = historique(k); const v = liste[i]; if (!v) return false;
+  const actuel = LS.get(k, null);
+  const reste = liste.filter((_, j)=>j !== i);
+  const nouvelle = actuel ? [actuel, ...reste].slice(0, MAX_VERSIONS) : reste;
+  if (!LS.set(k, v, {historique:false})) return false;
+  LS.set("hist:" + k, nouvelle);
+  return true;
+}
+function etiquetteVersion(v){ return v && v._maj ? `${str(v._ia) || "IA inconnue"} · ${new Date(v._maj).toLocaleString("fr-FR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}` : "version sans date"; }
+function controleVersions(cleLocale, apres){
+  const liste = historique(cleLocale);
+  if (!liste.length) return null;
+  const sel = h("select",{id:"versions-"+cleLocale.replace(/[^\w-]/g,"_"),"aria-label":"Versions précédentes"},
+    liste.map((v,i)=>h("option",{value:i}, etiquetteVersion(v))));
+  return h("span",{class:"rangee",style:"gap:6px"},
+    h("span",{class:"etiq"},`${liste.length} version${liste.length>1?"s":""} précédente${liste.length>1?"s":""} :`), sel,
+    h("button",{class:"btn discret",onclick:()=>{ if (restaurerVersion(cleLocale, Number(sel.value))){ toast("Version restaurée (l'autre est gardée dans l'historique)"); apres && apres(); } else toast("Restauration impossible (stockage plein)"); }},"Restaurer"));
+}
 function arr(x){ return Array.isArray(x) ? x.filter(v=>v!=null) : []; }
 function str(x){ return x==null ? "" : String(x); }
 function couleur(i){ const n = ((Number(i)||1)-1) % NB_COULEURS + 1; return `var(--tab${n})`; }
@@ -1011,7 +1052,7 @@ function rendre(){
 }
 
 /* ============ Sauvegarde : passer sa progression d'un appareil ou d'une version à l'autre ============ */
-const CLES_PRIVEES = ["ia", "cle-classe", "kit"];   // jamais exportées : clé IA, clé du carnet chiffré
+const CLES_PRIVEES = ["ia", "cle-classe", "kit", "annulation-import"];   // jamais exportées : clé IA, clé du carnet chiffré
 function collecterSauvegarde(){
   const donnees = {};
   try {
@@ -1050,20 +1091,45 @@ function fusionnerValeur(k, local, venu){
     const vus = new Set(arr(local.cartes).map(c=>norm(c && c.recto)));
     return {...local, cartes: [...arr(local.cartes), ...arr(venu.cartes).filter(c=>c && !vus.has(norm(c.recto)))]};
   }
-  return local;   // fiche, carte mentale, vidéo déjà présentes ici : on garde la version de cet appareil
+  if (k.startsWith("hist:")){
+    const tous = [...arr(local), ...arr(venu)].filter((x,i,a)=>x && a.findIndex(y=>y && y._maj===x._maj && JSON.stringify(y)===JSON.stringify(x))===i);
+    return tous.sort((a,b)=>(b._maj||0)-(a._maj||0)).slice(0, MAX_VERSIONS);
+  }
+  if (/^(gen|anim):/.test(k)) return (Number(venu._maj)||0) > (Number(local._maj)||0) ? venu : local;   // la plus récente gagne
+  return local;
 }
 function importerSauvegarde(obj, remplacer){
   if (!obj || obj.app !== "carnet-inge" || typeof obj.donnees !== "object") throw new Error("Ce n'est pas une sauvegarde du Carnet d'Ingé.");
   let ajoutes = 0, fusionnes = 0, echecs = 0;
-  for (const [k, v] of Object.entries(obj.donnees)){
-    if (CLES_PRIVEES.includes(k) || !/^[\w:.-]+$/.test(k)) continue;
+  const avant = {};
+  const entrees = Object.entries(obj.donnees).filter(([k])=>!CLES_PRIVEES.includes(k) && /^[\w:.-]+$/.test(k));
+  // les historiques d'abord, pour que les versions remplacées ensuite s'y ajoutent
+  entrees.sort(([a],[b])=>(b.startsWith("hist:")?1:0) - (a.startsWith("hist:")?1:0));
+  for (const [k, v] of entrees){
     const local = LS.get(k, null);
     const val = remplacer ? v : fusionnerValeur(k, local, v);
+    if (JSON.stringify(val) === JSON.stringify(local)){
+      // la version de cet appareil est plus récente : on garde quand même celle qui arrive, dans l'historique
+      if (/^(gen|anim):/.test(k) && local != null && v && JSON.stringify(v) !== JSON.stringify(local) && !historique(k).some(x=>JSON.stringify(x)===JSON.stringify(v))){
+        if (avant["hist:"+k] === undefined) avant["hist:"+k] = LS.get("hist:"+k, null);
+        ajouterHistorique(k, v); fusionnes++;
+      }
+      continue;
+    }
+    avant[k] = local;
     if (local == null) ajoutes++; else fusionnes++;
-    if (!LS.set(k, val)) echecs++;
+    const remplaceVersion = /^(gen|anim):/.test(k) && local != null;
+    if (remplaceVersion){ avant["hist:"+k] = avant["hist:"+k] !== undefined ? avant["hist:"+k] : LS.get("hist:"+k, null); }
+    if (!LS.set(k, val, {historique: remplaceVersion})) echecs++;
   }
+  if (Object.keys(avant).length && !LS.set("annulation-import", {le: Date.now(), avant})) echecs++;
   appliquerPolice();
   return {ajoutes, fusionnes, echecs};
+}
+function annulerImport(){
+  const a = LS.get("annulation-import", null); if (!a || !a.avant) return false;
+  for (const [k, v] of Object.entries(a.avant)){ try { if (v == null) localStorage.removeItem("ci:"+k); else localStorage.setItem("ci:"+k, JSON.stringify(v)); } catch(e){ return false; } }
+  LS.del("annulation-import"); return true;
 }
 async function versCode(obj){
   const octets = new TextEncoder().encode(JSON.stringify(obj));
@@ -1100,7 +1166,7 @@ function vueSauvegarde(){
     h("div",{class:"carte",style:"margin-top:16px;display:flex;flex-direction:column;gap:12px"},
       h("h2",null,"1. Exporter depuis cet appareil"),
       h("p",{style:"margin:0"},"Contenu actuel : ", h("b",null, resumeSauvegarde(sauv.donnees)), "."),
-      h("p",{class:"etiq",style:"margin:0"},"Ta clé IA et le mot de passe de la classe ne sont jamais inclus."),
+      h("p",{class:"etiq",style:"margin:0"},"Ta clé IA et le mot de passe de la classe ne sont jamais inclus. Chaque fiche garde aussi ses 3 versions précédentes (avec la date et l'IA utilisée)."),
       h("div",{class:"rangee"},
         h("button",{class:"btn plein",onclick:async e=>{ e.target.disabled = true; try { await telechargerSauvegarde(collecterSauvegarde()); msg.textContent = "Fichier de sauvegarde téléchargé."; } catch(err){ msg.textContent = err && err.code ? "Téléchargement refusé ou indisponible : utilise « Copier mon code »." : str(err && err.message); } e.target.disabled = false; }},"Télécharger ma sauvegarde"),
         h("button",{class:"btn",onclick:async ()=>{
@@ -1122,6 +1188,11 @@ function vueSauvegarde(){
             else { msg.textContent = "Choisis un fichier ou colle un code."; return; }
             finir(importerSauvegarde(obj, remplacer.checked));
           } catch(e){ echec(e); } }},"Importer"))),
+    (()=>{ const a = LS.get("annulation-import", null); if (!a) return null;
+      return h("div",{class:"carte",style:"margin-top:16px;display:flex;flex-direction:column;gap:10px"},
+        h("h2",null,"Annuler le dernier import"),
+        h("p",{style:"margin:0"},`Import du ${new Date(a.le).toLocaleString("fr-FR")} : ${Object.keys(a.avant||{}).length} élément(s) modifié(s). Tu peux revenir exactement à l'état d'avant.`),
+        h("div",{class:"rangee"}, h("button",{class:"btn rouge",onclick:()=>{ if (annulerImport()){ toast("Import annulé"); rendre(); } else toast("Annulation impossible"); }},"Revenir à l'état d'avant l'import"))); })(),
     msg);
 }
 
@@ -1396,7 +1467,8 @@ function blocGenere(c, kind, pid, avecChoix){
     catch(err){ toast("Échec du partage ("+(err.code||"erreur")+")"); }
     e.target.disabled = false;
   }},"Partager avec la classe"));
-  if (actuel) barre.append(h("span",{class:"etiq"}, perso ? "Ta version" : "Version de la classe · "+dateFr(partage.le)));
+  if (actuel) barre.append(h("span",{class:"etiq"}, perso ? "Ta version · " + etiquetteVersion(perso) : "Version de la classe · "+dateFr(partage.le)));
+  { const cv = controleVersions(`gen:${c.id}:${cle}`, rafraichirOutil); if (cv) barre.append(cv); }
   if (actuel) zone.append(afficherContenu(c, kind, actuel, pid));
   else zone.append(h("div",{class:"vide"}, h("h3",null,"Rien ici pour l'instant"),
     h("p",null,`Claude va lire ${pid==="tout"?"tout le cours":"cette partie"} et produire ${lab}. Compte entre 20 secondes et 2 minutes.`)));
@@ -1634,7 +1706,8 @@ function outilMemo(c){
     e.target.disabled = false;
   }},"Partager avec la classe"));
   if (actuel){
-    barre.append(h("span",{class:"etiq"}, `${nbActuel} cartes · `, perso ? "ton paquet" : "paquet de la classe"));
+    barre.append(h("span",{class:"etiq"}, `${nbActuel} cartes · `, perso ? "ton paquet · " + etiquetteVersion(perso) : "paquet de la classe"));
+    const cv = controleVersions(`gen:${c.id}:${cle}`, rafraichirOutil); if (cv) barre.append(cv);
     zone.append(renduMemo(c, actuel, corpusDe(c, pid), pid));
   } else zone.append(h("div",{class:"vide"}, h("h3",null,"Aucun paquet de cartes"),
     h("p",null,"Choisis combien de cartes tu veux (une vingtaine pour un survol, une cinquantaine ou plus pour tout couvrir). Au-delà de 25, Claude les prépare en plusieurs lots sans doublon.")));
@@ -1653,7 +1726,7 @@ async function genererMemo(c, pid, n, zone, ajout){
       const nouvelles = arr(data && data.cartes).filter(k=>k && k.recto && k.verso && !vus.has(norm(k.recto))).slice(0, taille);
       if (!nouvelles.length) break;
       base.push(...nouvelles); faites += nouvelles.length;
-      if (!LS.set(`gen:${c.id}:${cle}`, {cartes: base})) toast("Stockage du navigateur plein : cartes non enregistrées");
+      if (!LS.set(`gen:${c.id}:${cle}`, {cartes: base}, {historique: !ajout && faites === nouvelles.length})) toast("Stockage du navigateur plein : cartes non enregistrées");
     }
     toast(`${faites} cartes ${ajout ? "ajoutées" : "prêtes"}`);
   } catch(e){
