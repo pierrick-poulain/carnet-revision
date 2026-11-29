@@ -919,8 +919,8 @@ async function entrer(){
   if (W.actif) return entrerWeb();
   appliquerPolice();
   $app.replaceChildren(h("p",{class:"etiq"},"Chargement du carnet…"));
-  const [db, user, assets, tts] = await Promise.all([claude.use("db"), claude.use("user"), claude.use("assets"), claude.use("tts")]);
-  S.db = db; S.user = user; S.assets = assets; S.tts = tts;
+  const [db, user, assets, tts, downloads] = await Promise.all([claude.use("db"), claude.use("user"), claude.use("assets"), claude.use("tts"), claude.use("downloads")]);
+  S.db = db; S.user = user; S.assets = assets; S.tts = tts; S.downloads = downloads;
   S.owner = user ? await user.isOwner() : false;
   if (!S.ecoute){ window.addEventListener("hashchange", rendre); S.ecoute = true; }
   rendre();
@@ -992,13 +992,15 @@ function intercalaires(vue){
     h("div",{class:"titre-menu"},"Mes cours"),
     liens.length ? liens : h("span",{class:"etiq",style:"padding:4px 12px"},"Aucun cours"),
     h("div",{class:"titre-menu"},S.owner ? "Gérer" : "Travailler"),
-    h("a",{class:"inter neutre",href:"#ajout","aria-current":vue==="ajout"?"page":null},h("span",null,S.owner?"Ajouter un cours":"Mes fichiers")));
+    h("a",{class:"inter neutre",href:"#ajout","aria-current":vue==="ajout"?"page":null},h("span",null,S.owner?"Ajouter un cours":"Mes fichiers")),
+    h("a",{class:"inter neutre",href:"#sauvegarde","aria-current":vue==="sauvegarde"?"page":null},h("span",null,"Ma sauvegarde")));
 }
 function rendre(){
   arreterVoix(); S.epreuve = false;
   const vue = vueCourante();
   let folio = "Accueil", contenu;
   if (vue==="ajout"){ folio = S.owner ? "Ajout de cours" : "Mes fichiers"; contenu = S.owner ? vueAjout() : vueAtelier(); }
+  else if (vue==="sauvegarde"){ folio = "Ma sauvegarde"; contenu = vueSauvegarde(); }
   else if (vue==="perso" && S.temp){ folio = "Mon fichier"; contenu = vueCours(S.temp); }
   else if (vue.startsWith("c-")){
     const c = S.cours.find(x=>"c-"+x.id===vue);
@@ -1006,6 +1008,121 @@ function rendre(){
     else contenu = S.cours.length || S.dbErreur ? h("div",{class:"vide"},h("p",null,"Ce cours n'existe plus."),h("a",{class:"btn",href:"#accueil"},"Retour au sommaire")) : h("p",{class:"etiq"},"Chargement…");
   } else contenu = vueAccueil();
   $app.replaceChildren(entete(), h("div",{class:"classeur"}, intercalaires(vue), h("main",{class:"feuille"},contenu)));
+}
+
+/* ============ Sauvegarde : passer sa progression d'un appareil ou d'une version à l'autre ============ */
+const CLES_PRIVEES = ["ia", "cle-classe", "kit"];   // jamais exportées : clé IA, clé du carnet chiffré
+function collecterSauvegarde(){
+  const donnees = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++){
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith("ci:")) continue;
+      const nom = k.slice(3); if (CLES_PRIVEES.includes(nom)) continue;
+      try { donnees[nom] = JSON.parse(localStorage.getItem(k)); } catch(e){}
+    }
+  } catch(e){}
+  return {app:"carnet-inge", version:1, le:new Date().toISOString(), donnees};
+}
+function resumeSauvegarde(d){
+  const cles = Object.keys(d || {});
+  const n = re => cles.filter(k=>re.test(k)).length;
+  const cartes = cles.filter(k=>/^gen:.*:memo-/.test(k)).reduce((a,k)=>a + arr(d[k] && d[k].cartes).length, 0);
+  const st = d && d.stats || {}; const q = Object.values(st).reduce((a,s)=>a + (Number(s && s.q) || 0), 0);
+  const notes = Object.values(st).reduce((a,s)=>a + arr(s && s.notes).length, 0);
+  return `${n(/^gen:.*:fiche-/)} fiche(s), ${cartes} carte(s) mémo, ${n(/^gen:.*:carte-/)} carte(s) mentale(s), ${n(/^anim:/)} vidéo(s), ${q} question(s) d'exercice, ${notes} note(s) de partiel`;
+}
+function fusionnerValeur(k, local, venu){
+  if (local == null) return venu;
+  if (venu == null) return local;
+  if (k === "stats"){
+    const r = {...local};
+    for (const [c, v] of Object.entries(venu)){
+      const l = r[c] || {q:0, ok:0, notes:[]};
+      const notes = [...arr(l.notes), ...arr(v && v.notes)].filter((x,i,a)=>a.findIndex(y=>y.d===x.d && y.n===x.n)===i).sort((a,b)=>a.d-b.d).slice(-20);
+      r[c] = {q: Math.max(Number(l.q)||0, Number(v && v.q)||0), ok: Math.max(Number(l.ok)||0, Number(v && v.ok)||0), notes};
+    }
+    return r;
+  }
+  if (k === "jours"){ const r = {...local}; for (const [d, n] of Object.entries(venu)) r[d] = Math.max(Number(r[d])||0, Number(n)||0); return r; }
+  if (k.startsWith("leitner:")){ const r = {...local}; for (const [id, b] of Object.entries(venu)) r[id] = Math.max(Number(r[id])||1, Number(b)||1); return r; }
+  if (/^gen:.*:memo-/.test(k)){
+    const vus = new Set(arr(local.cartes).map(c=>norm(c && c.recto)));
+    return {...local, cartes: [...arr(local.cartes), ...arr(venu.cartes).filter(c=>c && !vus.has(norm(c.recto)))]};
+  }
+  return local;   // fiche, carte mentale, vidéo déjà présentes ici : on garde la version de cet appareil
+}
+function importerSauvegarde(obj, remplacer){
+  if (!obj || obj.app !== "carnet-inge" || typeof obj.donnees !== "object") throw new Error("Ce n'est pas une sauvegarde du Carnet d'Ingé.");
+  let ajoutes = 0, fusionnes = 0, echecs = 0;
+  for (const [k, v] of Object.entries(obj.donnees)){
+    if (CLES_PRIVEES.includes(k) || !/^[\w:.-]+$/.test(k)) continue;
+    const local = LS.get(k, null);
+    const val = remplacer ? v : fusionnerValeur(k, local, v);
+    if (local == null) ajoutes++; else fusionnes++;
+    if (!LS.set(k, val)) echecs++;
+  }
+  appliquerPolice();
+  return {ajoutes, fusionnes, echecs};
+}
+async function versCode(obj){
+  const octets = new TextEncoder().encode(JSON.stringify(obj));
+  const flux = new Blob([octets]).stream().pipeThrough(new CompressionStream("gzip"));
+  return "CARNET1:" + versB64(await new Response(flux).arrayBuffer());
+}
+async function depuisCode(code){
+  const brut = str(code).trim().replace(/\s+/g, "");
+  if (!brut.startsWith("CARNET1:")) throw new Error("Code de sauvegarde non reconnu (il commence par CARNET1:).");
+  return JSON.parse(new TextDecoder().decode(await degzip(depuisB64(brut.slice(8)))));
+}
+async function telechargerSauvegarde(obj){
+  const nom = `carnet-inge-sauvegarde-${new Date().toISOString().slice(0,10)}.json`;
+  const texte = JSON.stringify(obj);
+  if (!W.actif){
+    if (!S.downloads) throw new Error("Le téléchargement n'est pas disponible ici : utilise « Copier mon code ».");
+    await S.downloads.save({filename: nom, data: texte});
+    return;
+  }
+  const a = h("a",{href: URL.createObjectURL(new Blob([texte], {type:"application/json"})), download: nom});
+  document.body.append(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function vueSauvegarde(){
+  const sauv = collecterSauvegarde();
+  const msg = h("p",{class:"etiq","aria-live":"polite"});
+  const zoneCode = h("textarea",{id:"code-sauvegarde",rows:"4",placeholder:"Colle ici le code de sauvegarde (il commence par CARNET1:)",style:"width:100%;font:12px var(--f-mono)"});
+  const fichier = h("input",{type:"file",id:"fichier-sauvegarde",accept:".json,application/json"});
+  const remplacer = h("input",{type:"checkbox",id:"sauv-remplacer"});
+  const finir = r => { msg.textContent = `Sauvegarde importée : ${r.ajoutes} élément(s) ajouté(s), ${r.fusionnes} fusionné(s)${r.echecs ? `, ${r.echecs} non enregistré(s) (stockage plein)` : ""}.`; toast("Progression importée"); setTimeout(rendre, 1200); };
+  const echec = e => { msg.textContent = "Import impossible : " + (e && e.message || "fichier ou code illisible."); };
+  return h("div",null,
+    h("p",{class:"etiq"},"Ta progression"), h("h1",null,"Ma sauvegarde"),
+    h("p",null,"Tes fiches, cartes mémo, cartes mentales, vidéos, statistiques et notes restent dans ce navigateur. Changer d'IA (Gemini ou Claude) ne les efface pas. En revanche, le carnet sur claude.ai et le site web, ou deux appareils différents, ont chacun leur propre mémoire : pour passer de l'un à l'autre, exporte ici puis importe là-bas."),
+    h("div",{class:"carte",style:"margin-top:16px;display:flex;flex-direction:column;gap:12px"},
+      h("h2",null,"1. Exporter depuis cet appareil"),
+      h("p",{style:"margin:0"},"Contenu actuel : ", h("b",null, resumeSauvegarde(sauv.donnees)), "."),
+      h("p",{class:"etiq",style:"margin:0"},"Ta clé IA et le mot de passe de la classe ne sont jamais inclus."),
+      h("div",{class:"rangee"},
+        h("button",{class:"btn plein",onclick:async e=>{ e.target.disabled = true; try { await telechargerSauvegarde(collecterSauvegarde()); msg.textContent = "Fichier de sauvegarde téléchargé."; } catch(err){ msg.textContent = err && err.code ? "Téléchargement refusé ou indisponible : utilise « Copier mon code »." : str(err && err.message); } e.target.disabled = false; }},"Télécharger ma sauvegarde"),
+        h("button",{class:"btn",onclick:async ()=>{
+          try { const code = await versCode(collecterSauvegarde()); zoneCode.value = code;
+            try { await navigator.clipboard.writeText(code); msg.textContent = `Code copié (${Math.round(code.length/1000)} k caractères). Colle-le dans l'autre version du carnet, page « Ma sauvegarde ».`; }
+            catch(e){ zoneCode.select(); msg.textContent = "Le code est dans la case ci-dessous : sélectionne-le et copie-le (Ctrl + C)."; } }
+          catch(e){ msg.textContent = "Impossible de préparer le code dans ce navigateur : utilise le fichier."; } }},"Copier mon code"))),
+    h("div",{class:"carte",style:"margin-top:16px;display:flex;flex-direction:column;gap:12px"},
+      h("h2",null,"2. Importer sur l'autre version"),
+      h("label",{style:"display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--doux)"},"Depuis un fichier de sauvegarde", fichier),
+      h("label",{style:"display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--doux)"},"Ou depuis un code copié", zoneCode),
+      h("label",{style:"display:flex;gap:8px;align-items:center;font-size:14px"}, remplacer, "Remplacer ce qui existe ici (sinon les deux sont fusionnés : on additionne les cartes et les statistiques, et on garde les fiches déjà présentes)"),
+      h("div",{class:"rangee"},
+        h("button",{class:"btn plein",onclick:async ()=>{
+          try {
+            let obj;
+            if (fichier.files && fichier.files[0]) obj = JSON.parse(await fichier.files[0].text());
+            else if (zoneCode.value.trim()) obj = await depuisCode(zoneCode.value);
+            else { msg.textContent = "Choisis un fichier ou colle un code."; return; }
+            finir(importerSauvegarde(obj, remplacer.checked));
+          } catch(e){ echec(e); } }},"Importer"))),
+    msg);
 }
 
 /* ============ Accueil ============ */
