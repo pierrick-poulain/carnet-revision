@@ -657,8 +657,17 @@ async function urlFichier(url){
   const brut = new Uint8Array(await (await fetch(`fichiers/${m[1]}.bin?v=${W.version}`)).arrayBuffer());
   return W.cacheUrl[m[1]] = URL.createObjectURL(new Blob([await dechiffrer(W.cle, brut)], {type: info.type}));
 }
-function lienFichier(url, label, cls){
-  if (!W.actif) return h("a",{class:cls||null, href:url, target:"_blank", rel:"noopener"}, label);
+function lienFichier(url, label, cls, nom){
+  // Sur claude.ai, le cadre du carnet n'a pas le droit d'ouvrir d'onglet : on passe par le téléchargement du lecteur.
+  if (!W.actif) return h("a",{class:cls||null, href:"#", onclick:async e=>{
+    e.preventDefault();
+    if (!S.downloads){ toast("Téléchargement indisponible ici"); return; }
+    try {
+      const r = await fetch(url); if (!r.ok) throw new Error("http");
+      const fichier = /\.pdf$/i.test(str(nom)) ? str(nom) : (str(nom).replace(/\.[^.]*$/,"") || "cours") + ".pdf";
+      await S.downloads.save({filename: fichier, data: await r.blob()});
+    } catch(err){ if (!err || err.code !== "declined") toast("Fichier indisponible pour le moment"); }
+  }}, label);
   return h("a",{class:cls||null, href:"#", onclick:e=>{ e.preventDefault(); const fen = window.open("", "_blank"); urlFichier(url).then(u=>{ if (fen) fen.location = u; else location.href = u; }).catch(()=>{ if (fen) fen.close(); toast("Fichier indisponible"); }); }}, label);
 }
 function imageFichier(url, alt){
@@ -948,6 +957,18 @@ function porte(etape, corps){
     h("div",{class:"porte-tete"}, h("div",null,"CARNET D'INGÉ · ACCÈS"), h("div",null,etape)),
     h("div",{class:"porte-corps"}, corps)));
 }
+function boutonCopier(label, url, cls){
+  const b = h("button",{class:cls||"btn"}, label);
+  b.onclick = async ()=>{
+    try { await navigator.clipboard.writeText(url); b.textContent = "Lien copié !"; setTimeout(()=>{ b.textContent = label; }, 2500); }
+    catch(e){   // presse-papiers refusé : on affiche le lien, déjà sélectionné, à copier à la main
+      const champ = h("input",{type:"text",value:url,readonly:true,"aria-label":"Lien à copier",style:"width:100%;margin-top:6px"});
+      b.replaceWith(h("span",{style:"display:flex;flex-direction:column;flex:1;min-width:min(320px,100%)"}, h("span",{class:"etiq"},"Copie ce lien (Ctrl + C) :"), champ));
+      champ.focus(); champ.select();
+    }
+  };
+  return b;
+}
 function ecranRefus(raison){
   try { if (S.ctl) S.ctl.abort(); } catch(e){}
   LS.del("kit");
@@ -955,46 +976,46 @@ function ecranRefus(raison){
     h("h1",{style:"color:var(--rouge)"},"Accès impossible"),
     h("p",{class:"erreur"}, raison),
     h("p",null,"Ici, le carnet fonctionne avec ton propre compte Claude : c'est lui qui rédige les fiches et corrige tes copies, sur ton forfait à toi."),
-    h("p",null,"Pas de Claude, ou ça ne marche pas ? Le même carnet existe en version web, avec une clé Gemini gratuite : ",
-      h("a",{href:LIEN_SITE_WEB,target:"_blank",rel:"noopener"},"ouvrir le carnet web"), " (demande le mot de passe de la classe)."),
+    h("p",null,"Pas de Claude, ou ça ne marche pas ? Le même carnet existe en version web, avec une clé Gemini gratuite (demande le mot de passe de la classe) : ", h("b",null, LIEN_SITE_WEB.replace(/^https:\/\//,""))),
     h("div",{class:"rangee"},
-      h("a",{class:"btn",href:LIEN_SITE_WEB,target:"_blank",rel:"noopener"},"Ouvrir la version web"),
-      h("a",{class:"btn discret",href:"https://claude.ai",target:"_blank",rel:"noopener"},"Quitter le carnet"),
+      boutonCopier("Copier le lien de la version web", LIEN_SITE_WEB, "btn"),
       h("button",{class:"btn discret",onclick:async()=>{ try{ await S.perms.manage(); }catch(e){ toast("Ouvre le menu Autorisations de la page pour changer d'avis."); } location.reload(); }},"J'ai changé d'avis"))
   ]);
 }
 /* Claude n'est pas fourni à la page : le plus souvent un visiteur non connecté, ou la page ouverte seule hors de claude.ai. */
 function ecranConnexion(){
   let encadre = true; try { encadre = window.self !== window.top; } catch(e){ encadre = true; }
-  // Recharger seulement ce cadre ne sert à rien : c'est la page claude.ai autour qui doit relire la connexion.
-  // On recharge donc toute la page (target _top) ; si le navigateur l'interdit, on rouvre le carnet dans un nouvel onglet.
-  let essais = 0; try { essais = Number(sessionStorage.getItem("ci-essais-connexion")) || 0; sessionStorage.setItem("ci-essais-connexion", String(essais + 1)); } catch(e){}
-  const rouvrir = (lab, cls) => h("a",{class:cls, href:LIEN_CLAUDE_AI, target: encadre ? "_top" : "_blank", rel:"noopener", onclick:()=>{
-    if (!encadre) return;
-    setTimeout(()=>{ if (document.visibilityState==="visible") window.open(LIEN_CLAUDE_AI, "_blank", "noopener"); }, 1500);
-  }}, lab);
+  // Dans le lecteur claude.ai, le cadre du carnet n'a le droit ni d'ouvrir un onglet ni de recharger la page :
+  // tout lien qu'il proposerait serait bloqué. Seul le bouton « Connexion » de claude.ai (en haut à droite et dans
+  // le bandeau du bas) connecte la personne et la ramène directement ici. On l'y guide, et on n'offre que des copies de lien.
+  if (encadre){
+    porte("CONNEXION", [
+      h("h1",null,"Connecte-toi à claude.ai"),
+      h("p",null,h("span",{class:"surl"},"claude.ai ne t'a pas encore reconnu dans ce navigateur."), " Le carnet utilise ton propre compte Claude, mais c'est claude.ai, autour du carnet, qui gère la connexion : le carnet lui-même n'a pas le droit de le faire."),
+      h("ol",{class:"kit"},
+        h("li",null,h("span",null,"Clique sur le bouton ", h("b",null,"Connexion"), " de claude.ai : ", h("b",null,"en haut à droite de cette page"), ", ou dans le bandeau « Connectez-vous pour voir les données de cet artéfact » en bas.")),
+        h("li",null,h("span",null,"Connecte-toi avec ton compte Claude. claude.ai te ramène ensuite ", h("b",null,"directement sur le carnet"), ", qui s'ouvre tout seul."))),
+      h("div",{class:"carte",style:"display:flex;flex-direction:column;gap:6px"},
+        h("b",null,"Tu es déjà connecté dans l'application Claude ?"),
+        h("p",{style:"margin:0"},"Chaque navigateur et chaque application a sa propre connexion : être connecté dans l'application Claude ne connecte pas Chrome, Edge ou Safari, et inversement. Deux solutions :"),
+        h("ul",{class:"kit",style:"margin:0"},
+          h("li",null,h("span",null,"connecte-toi une fois dans ce navigateur avec le bouton ", h("b",null,"Connexion"), " en haut à droite ;")),
+          h("li",null,h("span",null,"ou copie le lien du carnet et colle-le dans le navigateur où tu es déjà connecté à claude.ai (celui où tu vois tes conversations).")))),
+      h("div",{class:"rangee"},
+        boutonCopier("Copier le lien du carnet", LIEN_CLAUDE_AI, "btn plein"),
+        boutonCopier("Pas de Claude ? Copier le lien de la version web", LIEN_SITE_WEB, "btn discret"))
+    ]);
+    return;
+  }
   porte("CONNEXION", [
-    h("h1",null,"Connecte-toi à claude.ai"),
-    encadre
-      ? h("p",null,h("span",{class:"surl"},"Cette page ne voit pas encore ton compte Claude."), " Le carnet utilise ton propre abonnement : il faut être connecté à claude.ai dans ce navigateur, puis rouvrir le carnet.")
-      : h("p",null,h("span",{class:"surl"},"Cette page est ouverte seule, en dehors de claude.ai."), " Le carnet ne peut utiliser ton Claude que depuis son adresse claude.ai, dans un navigateur où tu es connecté."),
-    encadre ? h("ol",{class:"kit"},
-      h("li",null,h("span",null,h("b",null,"Connecte-toi"), " avec le bouton ci-dessous (un onglet claude.ai s'ouvre). Si tu y vois déjà tes conversations, tu es connecté.")),
-      h("li",null,h("span",null,"Reviens sur cet onglet et clique sur ", h("b",null,"« J'ai fini, rouvrir le carnet »"), ". Le bouton recharge toute la page ; ", h("b",null,"F5"), " ou ", h("b",null,"Ctrl + R"), " fonctionnent aussi.")))
-      : h("ul",{class:"kit"},
-        h("li",null,h("span",null,"Ouvre l'adresse ", h("b",null,"claude.ai/artifact/WW38c3fGYeFh8GQ5ZTr5D5"), " dans Chrome, Edge, Firefox ou Safari.")),
-        h("li",null,h("span",null,"Évite les aperçus de lien (Discord, WhatsApp…) : ils n'ont pas accès à ton compte."))),
-    essais >= 1 ? h("div",{class:"carte",style:"display:flex;flex-direction:column;gap:6px"},
-      h("b",null,"Toujours bloqué alors que tu es connecté ?"),
-      h("ul",{class:"kit",style:"margin:0"},
-        h("li",null,h("span",null,"Ferme cet onglet et rouvre le lien du carnet dans ", h("b",null,"le même navigateur"), " que celui où tu t'es connecté (pas depuis l'aperçu d'une appli de discussion).")),
-        h("li",null,h("span",null,"Pas de navigation privée : elle oublie la connexion d'un onglet à l'autre.")),
-        h("li",null,h("span",null,"Désactive pour claude.ai un bloqueur de pub ou de traqueurs (Brave, uBlock, protection renforcée de Firefox), puis recharge.")),
-        h("li",null,h("span",null,"Sur téléphone, ouvre le lien dans Chrome ou Safari plutôt que dans l'appli.")))) : null,
+    h("h1",null,"Ouvre le carnet sur claude.ai"),
+    h("p",null,h("span",{class:"surl"},"Cette page est ouverte seule, en dehors de claude.ai."), " Le carnet ne peut utiliser ton Claude que depuis son adresse claude.ai, dans un navigateur où tu es connecté."),
+    h("ul",{class:"kit"},
+      h("li",null,h("span",null,"Ouvre l'adresse ", h("b",null,"claude.ai/artifact/WW38c3fGYeFh8GQ5ZTr5D5"), " dans Chrome, Edge, Firefox ou Safari.")),
+      h("li",null,h("span",null,"Évite les aperçus de lien (Discord, WhatsApp…) : ils n'ont pas accès à ton compte."))),
     h("div",{class:"rangee"},
-      encadre ? h("a",{class:"btn",href:"https://claude.ai/login",target:"_blank",rel:"noopener"},"1. Se connecter à claude.ai") : null,
-      encadre ? rouvrir("2. J'ai fini, rouvrir le carnet", "btn plein") : rouvrir("Ouvrir le carnet sur claude.ai", "btn plein"),
-      h("a",{class:"btn discret",href:LIEN_SITE_WEB,target:"_blank",rel:"noopener"},"Pas de Claude ? Version web (Gemini)"))
+      h("a",{class:"btn plein",href:LIEN_CLAUDE_AI,rel:"noopener"},"Ouvrir le carnet sur claude.ai"),
+      h("a",{class:"btn discret",href:LIEN_SITE_WEB,rel:"noopener"},"Pas de Claude ? Version web (Gemini)"))
   ]);
 }
 async function demarrer(){
@@ -1617,7 +1638,7 @@ function pdfDoc(url){
 function figureDiapo(url, page, nom){
   const zone = h("div",{class:"diapo-img"}, h("span",{class:"etiq"},"Chargement de la diapositive…"));
   const fig = h("figure",{class:"diapo"}, zone,
-    h("figcaption",null, `Diapositive p. ${page}${nom ? " · "+nom : ""} · `, lienFichier(url, "ouvrir le PDF")));
+    h("figcaption",null, `Diapositive p. ${page}${nom ? " · "+nom : ""} · `, lienFichier(url, W.actif ? "ouvrir le PDF" : "télécharger le PDF", null, nom ? nom + ".pdf" : "cours.pdf")));
   const dessiner = async ()=>{
     try {
       const doc = await pdfDoc(url);
@@ -2512,7 +2533,7 @@ function ligneDoc(c, p, coll){
   const corps = h("details",null, h("summary",null, h("b",null,str(p.titre)), h("span",{class:"etiq"}, `  ${Math.round(str(p.texte).length/1000)} k caractères`)),
     h("div",{class:"texte-cours"}, str(p.texte)));
   ligne.append(h("span",null,corps, p.corrige ? blocCorrige(p, false) : null));
-  if (p.fichier && /^\/_blob\/|^https:\/\//.test(str(p.fichier.url))) ligne.append(lienFichier(p.fichier.url, "Ouvrir le fichier d'origine", "btn discret"));
+  if (p.fichier && /^\/_blob\/|^https:\/\//.test(str(p.fichier.url))) ligne.append(lienFichier(p.fichier.url, W.actif ? "Ouvrir le fichier d'origine" : "Télécharger le fichier d'origine", "btn discret", p.fichier.nom || p.source));
   if (S.owner && !c.temp){
     const nom = h("input",{type:"text",value:str(p.titre),"aria-label":"Titre",id:"titre-"+p.id,style:"width:200px"});
     ligne.append(nom,
