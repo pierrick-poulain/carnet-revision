@@ -959,19 +959,34 @@ function ecranRefus(raison){
 /* Claude n'est pas fourni à la page : le plus souvent un visiteur non connecté, ou la page ouverte seule hors de claude.ai. */
 function ecranConnexion(){
   let encadre = true; try { encadre = window.self !== window.top; } catch(e){ encadre = true; }
-  const lienCarnet = h("a",{class:"btn plein",href:LIEN_CLAUDE_AI,target:"_blank",rel:"noopener"},"Ouvrir le carnet sur claude.ai");
+  // Recharger seulement ce cadre ne sert à rien : c'est la page claude.ai autour qui doit relire la connexion.
+  // On recharge donc toute la page (target _top) ; si le navigateur l'interdit, on rouvre le carnet dans un nouvel onglet.
+  let essais = 0; try { essais = Number(sessionStorage.getItem("ci-essais-connexion")) || 0; sessionStorage.setItem("ci-essais-connexion", String(essais + 1)); } catch(e){}
+  const rouvrir = (lab, cls) => h("a",{class:cls, href:LIEN_CLAUDE_AI, target: encadre ? "_top" : "_blank", rel:"noopener", onclick:()=>{
+    if (!encadre) return;
+    setTimeout(()=>{ if (document.visibilityState==="visible") window.open(LIEN_CLAUDE_AI, "_blank", "noopener"); }, 1500);
+  }}, lab);
   porte("CONNEXION", [
     h("h1",null,"Connecte-toi à claude.ai"),
     encadre
-      ? h("p",null,h("span",{class:"surl"},"Tu n'es pas connecté à claude.ai dans ce navigateur."), " Clique sur « Connexion » en haut à droite de cette page, connecte-toi avec ton compte Claude, puis recharge la page. Le carnet utilisera ton propre abonnement.")
+      ? h("p",null,h("span",{class:"surl"},"Cette page ne voit pas encore ton compte Claude."), " Le carnet utilise ton propre abonnement : il faut être connecté à claude.ai dans ce navigateur, puis rouvrir le carnet.")
       : h("p",null,h("span",{class:"surl"},"Cette page est ouverte seule, en dehors de claude.ai."), " Le carnet ne peut utiliser ton Claude que depuis son adresse claude.ai, dans un navigateur où tu es connecté."),
-    h("ul",{class:"kit"},
-      h("li",null,h("span",null,"Ouvre l'adresse ", h("b",null,"claude.ai/artifact/WW38c3fGYeFh8GQ5ZTr5D5"), " dans Chrome, Edge, Firefox ou Safari.")),
-      h("li",null,h("span",null,"Évite les aperçus de lien (Discord, WhatsApp…) : ils n'ont pas accès à ton compte.")),
-      h("li",null,h("span",null,"Toujours bloqué une fois connecté ? Demande à être invité avec ton e-mail (bouton Partager)."))),
+    encadre ? h("ol",{class:"kit"},
+      h("li",null,h("span",null,h("b",null,"Connecte-toi"), " avec le bouton ci-dessous (un onglet claude.ai s'ouvre). Si tu y vois déjà tes conversations, tu es connecté.")),
+      h("li",null,h("span",null,"Reviens sur cet onglet et clique sur ", h("b",null,"« J'ai fini, rouvrir le carnet »"), ". Le bouton recharge toute la page ; ", h("b",null,"F5"), " ou ", h("b",null,"Ctrl + R"), " fonctionnent aussi.")))
+      : h("ul",{class:"kit"},
+        h("li",null,h("span",null,"Ouvre l'adresse ", h("b",null,"claude.ai/artifact/WW38c3fGYeFh8GQ5ZTr5D5"), " dans Chrome, Edge, Firefox ou Safari.")),
+        h("li",null,h("span",null,"Évite les aperçus de lien (Discord, WhatsApp…) : ils n'ont pas accès à ton compte."))),
+    essais >= 1 ? h("div",{class:"carte",style:"display:flex;flex-direction:column;gap:6px"},
+      h("b",null,"Toujours bloqué alors que tu es connecté ?"),
+      h("ul",{class:"kit",style:"margin:0"},
+        h("li",null,h("span",null,"Ferme cet onglet et rouvre le lien du carnet dans ", h("b",null,"le même navigateur"), " que celui où tu t'es connecté (pas depuis l'aperçu d'une appli de discussion).")),
+        h("li",null,h("span",null,"Pas de navigation privée : elle oublie la connexion d'un onglet à l'autre.")),
+        h("li",null,h("span",null,"Désactive pour claude.ai un bloqueur de pub ou de traqueurs (Brave, uBlock, protection renforcée de Firefox), puis recharge.")),
+        h("li",null,h("span",null,"Sur téléphone, ouvre le lien dans Chrome ou Safari plutôt que dans l'appli.")))) : null,
     h("div",{class:"rangee"},
-      encadre ? h("a",{class:"btn plein",href:"https://claude.ai/login",target:"_blank",rel:"noopener"},"Se connecter à claude.ai") : lienCarnet,
-      h("button",{class:"btn",onclick:()=>location.reload()},"Recharger"),
+      encadre ? h("a",{class:"btn",href:"https://claude.ai/login",target:"_blank",rel:"noopener"},"1. Se connecter à claude.ai") : null,
+      encadre ? rouvrir("2. J'ai fini, rouvrir le carnet", "btn plein") : rouvrir("Ouvrir le carnet sur claude.ai", "btn plein"),
       h("a",{class:"btn discret",href:LIEN_SITE_WEB,target:"_blank",rel:"noopener"},"Pas de Claude ? Version web (Gemini)"))
   ]);
 }
@@ -981,6 +996,7 @@ async function demarrer(){
   const [sample, perms] = await Promise.all([claude.use("sample"), claude.use("permissions")]);
   S.sample = sample; S.perms = perms;
   if (!sample) return ecranConnexion();
+  try { sessionStorage.removeItem("ci-essais-connexion"); } catch(e){}
   let etat = "prompt";
   try { if (perms) etat = await perms.state("sample"); } catch(e){}
   if (etat==="denied") return ecranRefus("Tu as refusé que le carnet utilise ton compte Claude.");
