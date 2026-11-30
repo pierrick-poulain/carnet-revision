@@ -347,6 +347,13 @@ a.tuile:hover{border-color:var(--accent)}
 .journal{font:13px/1.6 var(--f-mono);color:var(--doux);white-space:pre-wrap}
 .ligne-item{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--ligne)}
 .ligne-item > span{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.corrige{margin:0 0 16px;border:1px solid var(--ligne);border-left:4px solid var(--vert);border-radius:12px;background:var(--surface);padding:10px 14px}
+.corrige>summary{cursor:pointer;padding:4px 0}
+.corrige-corps{margin-top:8px;font-size:15px;line-height:1.6}
+.corrige-corps h3{margin:18px 0 6px;font-size:17px}
+.corrige-corps h4{margin:14px 0 4px;font-size:15px}
+.corrige-corps ul,.corrige-corps ol{margin:4px 0 8px;padding-left:22px}
+.corrige-corps p{margin:6px 0}
 .texte-cours{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;max-height:420px;overflow:auto;border:1px solid var(--ligne);border-radius:10px;padding:12px;background:var(--surface);margin-top:8px}
 details summary{cursor:pointer}
 
@@ -583,7 +590,7 @@ function champCible(c, apres, exemple){
 function corpusDe(c, pid){
   const d = S.detail[c.id] || {parties:[]};
   const parts = partiesDe(c, pid);
-  let txt = parts.map(p=>`### PARTIE : ${p.titre}\n${p.texte}`).join("\n\n");
+  let txt = parts.map(p=>`### PARTIE : ${p.titre}\n${p.texte}` + (p.corrige ? `\n\n#### CORRIGÉ DÉTAILLÉ DE CE TD (rédigé par Claude à partir du cours, pas par l'enseignant)\n${p.corrige}` : "")).join("\n\n");
   let coupe = false;
   if (txt.length > 150000){ txt = txt.slice(0,150000); coupe = true; }
   return {txt, coupe, corpusNorm: norm(txt + "\n" + partielsDe(c))};
@@ -1524,6 +1531,7 @@ function outilFiches(c){
         surMesure.map(([id, ci])=>h("button",{class:"chip faite"+(id===sel?" actif":""),"aria-pressed":String(id===sel),onclick:()=>{ S.cible[c.id] = ci.texte; rafraichirOutil(); }}, str(ci.texte).slice(0,60)))) : null,
       groupe),
     champCible(c, rafraichirOutil, "ex. : "+(d.parties.slice(0,2).map(p=>str(p.titre)).join(" ; ") || "notion 1 ; notion 2")+" (une fiche qui réunit ces parties)"),
+    (()=>{ const p = d.parties.find(x=>x.id===sel); return p && p.corrige ? blocCorrige(p, true) : null; })(),
     blocGenere(c, "fiche", sel, false));
 }
 async function genererToutes(c, bouton, journal){
@@ -2452,11 +2460,58 @@ function outilCours(c){
   if (S.owner && !c.temp) bloc.push(h("div",{class:"sep"}), h("a",{class:"btn",href:"#ajout",onclick:()=>{ S.ajoutCible = c.id; }},"Ajouter des documents à ce cours"));
   return h("div",null,bloc);
 }
+/* Corrigé d'un TD : texte léger (## titres, listes « - », « 1. », tableaux « | », **gras**) rendu sans HTML brut */
+function enLigne(t){
+  return str(t).split(/(\*\*[^*]+\*\*)/).filter(Boolean).map(m=>/^\*\*[^*]+\*\*$/.test(m) ? h("b",null,m.slice(2,-2)) : m);
+}
+function renduCorrige(texte){
+  const out = []; const lignes = str(texte).replace(/\r/g,"").split("\n");
+  let liste = null, tableau = null, para = [];
+  const fermer = ()=>{
+    if (para.length){ out.push(h("p",null, enLigne(para.join(" ")))); para = []; }
+    if (liste){ out.push(liste); liste = null; }
+    if (tableau){ const [tete, ...rest] = tableau; out.push(h("div",{class:"tab-defile"}, h("table",{class:"tab-fiche"}, h("thead",null,h("tr",null,tete.map(x=>h("th",null,enLigne(x))))), h("tbody",null,rest.map(l=>h("tr",null,l.map(x=>h("td",null,enLigne(x))))))))); tableau = null; }
+  };
+  for (const brut of lignes){
+    const l = brut.trimEnd();
+    if (/^\s*\|/.test(l)){
+      if (para.length || liste) { const t = tableau; tableau = null; fermer(); tableau = t; }
+      const cases = l.trim().replace(/^\||\|$/g,"").split("|").map(x=>x.trim());
+      if (cases.every(x=>/^:?-{2,}:?$/.test(x))) continue;
+      (tableau = tableau || []).push(cases); continue;
+    }
+    if (tableau) fermer();
+    if (!l.trim()){ fermer(); continue; }
+    let m;
+    if ((m = l.match(/^(#{2,4})\s+(.*)$/))){ fermer(); out.push(h(m[1].length===2 ? "h3" : "h4", null, enLigne(m[2]))); continue; }
+    if ((m = l.match(/^\s*(?:[-•]|\d+\.)\s+(.*)$/))){
+      if (para.length){ out.push(h("p",null, enLigne(para.join(" ")))); para = []; }
+      const der = liste && liste.lastElementChild;
+      if (der && /^\s{2,}/.test(brut)){   // sous-point d'une liste ouverte
+        let sous = der.querySelector(":scope > ul"); if (!sous){ sous = h("ul"); der.append(sous); }
+        sous.append(h("li",null, enLigne(m[1]))); continue;
+      }
+      const ordonne = /^\s*\d+\./.test(l);
+      if (!liste || (ordonne !== (liste.tagName === "OL"))){ if (liste) out.push(liste); liste = h(ordonne ? "ol" : "ul"); if (ordonne){ const n = parseInt(l, 10); if (n > 1) liste.setAttribute("start", String(n)); } }
+      liste.append(h("li",null, enLigne(m[1]))); continue;
+    }
+    if (liste && /^\s{2,}\S/.test(brut)){ const der = liste.lastElementChild; if (der) der.append(" ", ...enLigne(l.trim())); continue; }
+    if (liste){ out.push(liste); liste = null; }
+    para.push(l.trim());
+  }
+  fermer();
+  return out;
+}
+function blocCorrige(p, ouvert){
+  return h("details",{class:"corrige"},
+    h("summary",null, h("b",null,"Corrigé détaillé"), h("span",{class:"etiq"},"  · démarche et réponses, rédigé par Claude à partir du cours (pas le corrigé officiel)")),
+    h("div",{class:"corrige-corps ecrit"}, renduCorrige(p.corrige)));
+}
 function ligneDoc(c, p, coll){
   const ligne = h("div",{class:"ligne-item"});
   const corps = h("details",null, h("summary",null, h("b",null,str(p.titre)), h("span",{class:"etiq"}, `  ${Math.round(str(p.texte).length/1000)} k caractères`)),
     h("div",{class:"texte-cours"}, str(p.texte)));
-  ligne.append(h("span",null,corps));
+  ligne.append(h("span",null,corps, p.corrige ? blocCorrige(p, false) : null));
   if (p.fichier && /^\/_blob\/|^https:\/\//.test(str(p.fichier.url))) ligne.append(lienFichier(p.fichier.url, "Ouvrir le fichier d'origine", "btn discret"));
   if (S.owner && !c.temp){
     const nom = h("input",{type:"text",value:str(p.titre),"aria-label":"Titre",id:"titre-"+p.id,style:"width:200px"});
